@@ -1,10 +1,10 @@
 /**
- * Contas Wesley v10 - servidor do painel + API do aplicativo + backup no Drive.
+ * Contas Wesley v13 - API do aplicativo + backup + Agenda + PDF + importação de fatura + orçamento + cache.
  * Lê e grava na planilha. Todas as contas são feitas aqui; a planilha guarda só os dados.
  * Na primeira execução, cria sozinho a aba Objetivos e atualiza a lista de tipos da aba Lançamentos.
  *
  * Novidade da v9:
- * - doGet: o painel antigo só abre para o dono do script (você). Qualquer outra pessoa vê "Acesso restrito".
+ * - doGet (v11): não mostra mais tela nenhuma. O arquivo Index.html pode ser apagado do projeto.
  * - doPost: API para o aplicativo (GitHub Pages). Só responde se receber a chave secreta certa.
  * - A chave fica guardada nas Propriedades do script, nunca no código.
  *   Para criar: rode gerarChave() uma vez e copie a chave do Registro de execução.
@@ -14,6 +14,19 @@
  *   pasta "Contas Wesley - Backups" no seu Drive. Ficam as 30 cópias mais recentes.
  * - Envio sem duplicar: cada alteração do app chega com um ID único. Se a internet cair no meio e o app mandar
  *   de novo, o servidor reconhece o ID e não lança duas vezes.
+ *
+ * Novidade da v12:
+ * - Lembretes no Google Agenda (liga e desliga pelo app, em Configurações). Usa uma agenda própria, "Contas Wesley",
+ *   com aviso às 9h no dia anterior e no dia do vencimento. Os eventos não mostram valores.
+ * - Relatório do ciclo em PDF, salvo na pasta "Contas Wesley - Relatórios" do Drive.
+ * - Busca nos lançamentos de todos os ciclos e detector de assinaturas.
+ *
+ * Novidade da v13:
+ * - Mais rápido: a leitura dos dados fica em cache (limpa a cada gravação ou edição manual da planilha).
+ * - Sobra do mês, parcelas futuras do cartão, contas variáveis (média dos últimos ciclos) e orçamento por categoria.
+ * - Importação de fatura em lote (conferirLote e lancarLote), com checagem de duplicidade.
+ * - Uma chave por pessoa (criarChaveEsposa) e aba Registro com quem mudou o quê.
+ * - Rode instalarGatilhos() uma vez: liga backup diário, aquecimento do cache e limpeza do cache ao editar a planilha.
  */
 const ABA = { config: 'Config', contas: 'Contas', cartoes: 'Cartões', lanc: 'Lançamentos', hist: 'Histórico', obj: 'Objetivos' };
 const CFG_EDITAVEL = ['Salário líquido', 'Saldo antes do salário', 'Limite da conta',
@@ -27,21 +40,10 @@ const MES_CURTO = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set'
 const MES_LONGO = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho',
   'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
 
+// v11: o painel antigo foi desligado. Este endereço não mostra mais nenhuma tela, para ninguém.
+// O app (GitHub Pages) conversa só pelo doPost, com a chave secreta.
 function doGet() {
-  // O painel antigo só abre para o dono do script.
-  if (!ehDono_()) {
-    return HtmlService.createHtmlOutput('<p style="font-family:sans-serif;padding:24px">Acesso restrito.</p>')
-      .setTitle('Acesso restrito');
-  }
-  return HtmlService.createHtmlOutputFromFile('Index')
-    .setTitle('Contas Wesley')
-    .addMetaTag('viewport', 'width=device-width, initial-scale=1, viewport-fit=cover');
-}
-
-function ehDono_() {
-  const quemAcessa = Session.getActiveUser().getEmail();
-  const dono = Session.getEffectiveUser().getEmail();
-  return !!quemAcessa && quemAcessa === dono;
+  return ContentService.createTextOutput('Acesso restrito.');
 }
 
 // ---------- utilidades ----------
@@ -149,6 +151,12 @@ function migrar_() {
       .setFontWeight('bold').setBackground('#e8edff');
     props.setProperty('MIGRADO_V8', '1');
   }
+  if (!props.getProperty('MIGRADO_V13')) {
+    // Coluna L da aba Contas: o valor da conta varia todo mês (usa a média dos últimos ciclos).
+    ss.getSheetByName(ABA.contas).getRange('L1').setValue('Valor variável')
+      .setFontWeight('bold').setBackground('#e8edff');
+    props.setProperty('MIGRADO_V13', '1');
+  }
 }
 
 // ---------- leitura ----------
@@ -168,7 +176,7 @@ function lerContas_() {
     dia: vazio_(r[5]) ? '' : Number(r[5]),
     inicio: r[6] ? chave_(r[6]) : '',
     meses: vazio_(r[7]) ? '' : Number(r[7]),
-    ativa: r[8] === true, obs: String(r[9]), mesSeguinte: r[10] === true
+    ativa: r[8] === true, obs: String(r[9]), mesSeguinte: r[10] === true, variavel: r[11] === true
   })).filter(c => c.id && c.nome);
 }
 
@@ -211,7 +219,22 @@ function lerObjetivos_() {
 
 function contexto_() {
   planilha_();
-  return { cfg: lerConfig_(), contas: lerContas_(), cartoes: lerCartoes_(), lancs: lerLancamentos_() };
+  const cfg = lerConfig_(), contas = lerContas_(), cartoes = lerCartoes_(), lancs = lerLancamentos_();
+  const aberto = cfg['Ciclo aberto'] ? chave_(cfg['Ciclo aberto']) : '';
+  // Média paga por conta nos últimos 3 ciclos fechados (precisa de pelo menos 2 ciclos).
+  const porConta = {};
+  lancs.forEach(l => {
+    if (l.tipo === 'Conta fixa' && l.ref && aberto && l.ciclo < aberto) {
+      const m = porConta[l.ref] = porConta[l.ref] || {};
+      m[l.ciclo] = (m[l.ciclo] || 0) + l.valor;
+    }
+  });
+  const media = {};
+  Object.keys(porConta).forEach(id => {
+    const ciclos = Object.keys(porConta[id]).sort().slice(-3);
+    if (ciclos.length >= 2) media[id] = centavos_(soma_(ciclos, k => porConta[id][k]) / ciclos.length);
+  });
+  return { cfg: cfg, contas: contas, cartoes: cartoes, lancs: lancs, aberto: aberto, media: media };
 }
 
 // ---------- regras ----------
@@ -239,8 +262,11 @@ function calcularCiclo_(k, ctx) {
   const fixas = ctx.contas.filter(c => ativaNoCiclo_(c, k)).map(c => {
     const pags = doCiclo.filter(l => l.tipo === 'Conta fixa' && l.ref === c.id);
     const ajuste = ultimo_(doCiclo.filter(l => l.tipo === 'Ajuste conta' && l.ref === c.id));
+    const usaMedia = !!(c.variavel && !ajuste && ctx.media[c.id] && ctx.aberto && k >= ctx.aberto);
     return { id: c.id, nome: c.nome, categoria: c.categoria, tipo: c.tipo, dia: c.dia,
-             mesSeguinte: c.mesSeguinte, venc: dataConta_(k, c.dia, c.mesSeguinte), padrao: c.valor, ajustado: !!ajuste, previsto: ajuste ? ajuste.valor : c.valor,
+             mesSeguinte: c.mesSeguinte, venc: dataConta_(k, c.dia, c.mesSeguinte), padrao: c.valor, ajustado: !!ajuste,
+             previsto: ajuste ? ajuste.valor : usaMedia ? ctx.media[c.id] : c.valor,
+             variavel: c.variavel, media: ctx.media[c.id] || 0, usaMedia: usaMedia,
              pago: soma_(pags, l => l.valor), ok: pags.length > 0 };
   });
 
@@ -317,9 +343,49 @@ function categorias_(k, ctx, c) {
 
 function ordenarPorData_(a, b) { return b.data > a.data ? 1 : b.data < a.data ? -1 : b.linha - a.linha; }
 
+// ---------- cache da leitura (v13) ----------
+// A primeira leitura do dia (ou depois de uma gravação) calcula tudo; as seguintes saem do cache do Google.
+const CACHE_TTL = 900;      // segundos (o gatilho renova a cada 10 minutos)
+const CACHE_PARTE = 40000;  // caracteres por pedaço (o limite do Google é 100 KB por valor)
+function cacheBase_() { return 'dados_' + hoje_(); }
+function cacheLer_() {
+  const c = CacheService.getScriptCache(), base = cacheBase_();
+  const n = Number(c.get(base + '_n') || 0);
+  if (!n) return null;
+  const chaves = [];
+  for (let i = 0; i < n; i++) chaves.push(base + '_' + i);
+  const got = c.getAll(chaves);
+  let txt = '';
+  for (let i = 0; i < n; i++) { if (got[chaves[i]] == null) return null; txt += got[chaves[i]]; }
+  try { return JSON.parse(txt); } catch (e) { return null; }
+}
+function cacheGravar_(obj) {
+  const c = CacheService.getScriptCache(), base = cacheBase_(), s = JSON.stringify(obj);
+  const n = Math.ceil(s.length / CACHE_PARTE), mapa = {};
+  for (let i = 0; i < n; i++) mapa[base + '_' + i] = s.substr(i * CACHE_PARTE, CACHE_PARTE);
+  mapa[base + '_n'] = String(n);
+  try { c.putAll(mapa, CACHE_TTL); } catch (e) { /* sem cache, só fica mais lento */ }
+}
+function cacheLimpar_() {
+  const c = CacheService.getScriptCache(), base = cacheBase_();
+  const n = Number(c.get(base + '_n') || 0), chaves = [base + '_n'];
+  for (let i = 0; i < n; i++) chaves.push(base + '_' + i);
+  c.removeAll(chaves);
+}
+// forcar = true ignora o cache (botão de atualizar do app).
+function getDados(forcar) {
+  if (!forcar) { const c = cacheLer_(); if (c) return c; }
+  const d = calcularDados_();
+  cacheGravar_(d);
+  return d;
+}
+// Gatilhos: aquece o cache e limpa quando você edita a planilha na mão.
+function aquecerCache() { try { getDados(); } catch (e) { Logger.log('Cache: ' + e.message); } }
+function aoEditarPlanilha() { try { cacheLimpar_(); } catch (e) {} }
+
 // ---------- tudo o que a tela precisa ----------
 
-function getDados() {
+function calcularDados_() {
   migrar_();
   const ctx = contexto_(), cfg = ctx.cfg, hist = lerHistorico_();
   const k = chave_(cfg['Ciclo aberto']), kProx = somaCiclos_(k, 1);
@@ -367,7 +433,9 @@ function getDados() {
     ci.aReceber.forEach(p => eventos.push({ tipo: 'entra', txt: p.desc, valor: p.valor }));
     projecao.push({ chave: ki, nome: ci.nome, mes: ci.mes, salario: salario, extras: extras,
                     fixas: ci.fixasPrevisto, cartao: ci.faturasPrevisto, planejados: ci.faltaPlanejados + ci.totalGastos,
-                    resultado: resultado, livre: acumulado, eventos: eventos });
+                    resultado: resultado, livre: acumulado, eventos: eventos,
+                    fixasLista: ci.fixas.map(f => ({ nome: f.nome, previsto: f.previsto, categoria: f.categoria })),
+                    cartaoLista: ci.faturas.map(f => ({ nome: f.nome, previsto: f.previsto })) });
   }
 
   // Cartões: fatura deste ciclo, a próxima e as compras lançadas
@@ -379,9 +447,9 @@ function getDados() {
       atual: c.faturas.find(f => f.id === k2.id) || vazioFat,
       proxima: prox.faturas.find(f => f.id === k2.id) || vazioFat,
       depois: centavos_(soma_(doCartao.filter(l => difCiclos_(kProx, l.ciclo) > 0), l => l.valor)),
-      compras: doCartao.filter(l => difCiclos_(k, l.ciclo) >= 0).sort(ordenarPorData_).slice(0, 40)
-        .map(l => ({ linha: l.linha, data: l.data ? diaMes_(l.data) : '', desc: l.desc, valor: l.valor,
-                     categoria: l.categoria, parcela: l.parcela, ciclo: nomeCiclo_(l.ciclo) }))
+      compras: doCartao.filter(l => difCiclos_(k, l.ciclo) >= 0).sort(ordenarPorData_).slice(0, 150)
+        .map(l => ({ linha: l.linha, data: l.data ? diaMes_(l.data) : '', iso: l.data, desc: l.desc, valor: l.valor,
+                     categoria: l.categoria, parcela: l.parcela, ciclo: nomeCiclo_(l.ciclo), ck: l.ciclo }))
     };
   });
 
@@ -409,12 +477,26 @@ function getDados() {
   const config = {};
   CFG_EDITAVEL.forEach(campo => { config[campo] = vazio_(cfg[campo]) ? '' : cfg[campo]; });
 
+  // Sobra do mês: tudo o que entra no ciclo menos tudo o que sai (o que já foi pago mais o que ainda falta).
+  const saiFixas = soma_(c.fixas, f => f.ok ? f.pago : f.previsto), saiFat = soma_(c.faturas, f => f.ok ? f.pago : f.previsto);
+  const sobra = centavos_(salario + c.totalEntradas + c.totalAReceber - saiFixas - saiFat - c.totalGastos - c.faltaPlanejados);
+
+  // Compromissos do cartão nos próximos 12 ciclos (parcelas já lançadas e compras que caem depois).
+  const parcelasFuturas = [];
+  for (let i = 1; i <= 12; i++) {
+    const ki = somaCiclos_(k, i), rows = ctx.lancs.filter(l => l.tipo === 'Cartão' && l.ciclo === ki);
+    parcelasFuturas.push({ chave: ki, nome: nomeCiclo_(ki), parcelas: centavos_(soma_(rows.filter(l => l.parcela), l => l.valor)),
+                           avista: centavos_(soma_(rows.filter(l => !l.parcela), l => l.valor)) });
+  }
+  let orcamentos = {};
+  try { orcamentos = JSON.parse(cfg['Orçamentos'] || '{}') || {}; } catch (e) { orcamentos = {}; }
+
   return {
     hoje: hoje,
     ciclo: { chave: k, nome: c.nome, mes: c.mes, inicio: diaMes_(inicio), proxSalario: diaMes_(proxSalario),
              dias: dias, diasTotal: diasTotal },
     saldoInicial: saldoInicial, salario: salario, entradas: c.totalEntradas, aReceber: c.totalAReceber,
-    saldoAgora: saldoAgora, faltaPagar: faltaPagar, livre: livre,
+    saldoAgora: saldoAgora, faltaPagar: faltaPagar, livre: livre, sobra: sobra,
     porDia: dias > 0 && livre > 0 ? livre / dias : 0,
     limite: limite, limiteUsado: limiteUsado, limiteDisponivel: limite - limiteUsado,
     fixas: c.fixas, faturas: c.faturas, planejados: c.planejados, recebiveis: c.aReceber,
@@ -433,7 +515,10 @@ function getDados() {
              poupanca: c.guardadoPrevisto, reservaMeses: custoFixo ? reservaHoje / custoFixo : 0 },
     objetivos: objetivos,
     historico: hist.map(h => Object.assign({}, h, { categorias: categorias_(h.ciclo, ctx, null) })),
-    config: config, listaCategorias: LISTA_CATEGORIAS
+    config: config, listaCategorias: LISTA_CATEGORIAS,
+    assinaturas: detectarAssinaturas_(ctx, k),
+    sobraFutura: projecao.map(p => ({ nome: p.nome, v: p.resultado })),
+    parcelasFuturas: parcelasFuturas, orcamentos: orcamentos
   };
 }
 
@@ -443,7 +528,9 @@ function comLock_(fn) {
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try { fn(); SpreadsheetApp.flush(); } finally { lock.releaseLock(); }
-  return getDados();
+  try { agendarAtualizacaoAgenda_(); } catch (e) { /* a Agenda nunca atrapalha a gravação */ }
+  try { cacheLimpar_(); } catch (e) {}
+  return getDados(true);
 }
 
 function cicloAberto_() { return chave_(lerConfig_()['Ciclo aberto']); }
@@ -618,11 +705,11 @@ function salvarConta(c) {
       linha = lista.length ? Math.max.apply(null, lista.map(x => x.linha)) + 1 : 2;
     }
     const inicio = c.inicio || cicloAberto_();
-    aba_(ABA.contas).getRange(linha, 1, 1, 11).setValues([[
+    aba_(ABA.contas).getRange(linha, 1, 1, 12).setValues([[
       id, String(c.nome).trim(), num_(c.valor), c.categoria || 'Outros',
       c.tipo === 'Reserva' ? 'Reserva' : 'Gasto',
       vazio_(c.dia) ? '' : num_(c.dia), dataDaChave_(inicio),
-      vazio_(c.meses) ? '' : num_(c.meses), c.ativa !== false, String(c.obs || ''), c.mesSeguinte === true
+      vazio_(c.meses) ? '' : num_(c.meses), c.ativa !== false, String(c.obs || ''), c.mesSeguinte === true, c.variavel === true
     ]]);
   });
 }
@@ -770,56 +857,110 @@ function testar() {
 // O app envia um POST com o texto JSON: { "chave": "...", "fn": "nomeDaFuncao", "args": [ ... ] }
 // A resposta é sempre JSON: { "ok": true, "dados": ... } ou { "ok": false, "erro": "..." }
 
-const API_VERSAO = 10;
+const API_VERSAO = 13;
 
 // Só estas funções podem ser chamadas pelo app. Qualquer outro nome é recusado.
 const API_PERMITIDAS = ['getDados', 'salvarConfig', 'pagarConta', 'desfazerConta', 'ajustarConta',
   'pagarFatura', 'desfazerFatura', 'definirFatura', 'lancar', 'efetivar', 'excluirLancamento',
   'salvarConta', 'excluirConta', 'salvarVencimento', 'salvarCartao', 'editarLancamento',
-  'salvarObjetivo', 'excluirObjetivo', 'depositarObjetivo', 'fecharCiclo', 'statusBackup', 'backupAgora'];
+  'salvarObjetivo', 'excluirObjetivo', 'depositarObjetivo', 'fecharCiclo', 'statusBackup', 'backupAgora',
+  'buscarLancamentos', 'gerarPdf', 'configurarAgenda', 'atualizarAgendaAgora',
+  'conferirLote', 'lancarLote', 'exportarCsv', 'salvarOrcamentos'];
 
 // Funções que só leem: não precisam de controle de duplicidade.
-const API_SO_LEITURA = ['getDados', 'statusBackup', 'backupAgora'];
+const API_SO_LEITURA = ['getDados', 'statusBackup', 'backupAgora', 'buscarLancamentos', 'gerarPdf', 'configurarAgenda', 'atualizarAgendaAgora',
+  'conferirLote', 'exportarCsv'];
 
-// Proteção contra tentativas de adivinhar a chave: 10 erros em 15 minutos bloqueiam a API por 15 minutos.
-const API_MAX_ERROS = 10;
-const API_JANELA_SEG = 900;
+// Sobre tentativas de adivinhar a chave: as chaves têm 64 letras e números (mais de 120 bits), o que torna o chute
+// inviável. Por isso não há mais bloqueio por erros: ele só servia para alguém de fora te deixar sem acesso.
 
 function doPost(e) {
   try {
-    const cache = CacheService.getScriptCache();
-    const erros = Number(cache.get('api_erros') || 0);
-    if (erros >= API_MAX_ERROS) return respostaApi_({ ok: false, erro: 'Muitas tentativas. Aguarde 15 minutos.' });
-
     let pedido;
     try { pedido = JSON.parse(e && e.postData ? e.postData.contents : ''); }
     catch (x) { return respostaApi_({ ok: false, erro: 'Pedido inválido.' }); }
 
-    const chaveCerta = PropertiesService.getScriptProperties().getProperty('API_CHAVE');
-    if (!chaveCerta) return respostaApi_({ ok: false, erro: 'API sem chave. Rode gerarChave() no Apps Script.' });
-
-    if (!chaveIgual_(String(pedido.chave || ''), chaveCerta)) {
-      cache.put('api_erros', String(erros + 1), API_JANELA_SEG);
-      return respostaApi_({ ok: false, erro: 'Chave inválida.' });
-    }
+    if (!Object.keys(chavesMapa_()).length) return respostaApi_({ ok: false, erro: 'API sem chave. Rode gerarChave() no Apps Script.' });
+    const quem = quemPelaChave_(String(pedido.chave || ''));
+    if (!quem) return respostaApi_({ ok: false, erro: 'Chave inválida.' });
 
     const fn = String(pedido.fn || '');
-    if (fn === 'ping') return respostaApi_({ ok: true, dados: { versao: API_VERSAO, hora: new Date().toISOString() } });
+    if (fn === 'ping') return respostaApi_({ ok: true, dados: { versao: API_VERSAO, hora: new Date().toISOString(), quem: quem } });
     if (API_PERMITIDAS.indexOf(fn) < 0) return respostaApi_({ ok: false, erro: 'Função não permitida: ' + fn });
 
     const args = Array.isArray(pedido.args) ? pedido.args : [];
     const id = String(pedido.id || '');
-    const controla = id && API_SO_LEITURA.indexOf(fn) < 0;
+    const escreve = API_SO_LEITURA.indexOf(fn) < 0;
+    const controla = id && escreve;
 
     // Já recebido antes (a resposta se perdeu no caminho): não repete, só devolve os dados atuais.
     if (controla && jaProcessado_(id)) return respostaApi_({ ok: true, dados: getDados(), repetido: true });
 
     const dados = globalThis[fn].apply(null, args);
     if (controla) marcarProcessado_(id);
+    if (escreve) { try { registrar_(quem, fn, args); } catch (err) { /* o registro nunca atrapalha */ } }
     return respostaApi_({ ok: true, dados: dados });
   } catch (err) {
     return respostaApi_({ ok: false, erro: err && err.message ? err.message : String(err) });
   }
+}
+
+// ---------- chaves por pessoa ----------
+function chavesMapa_() {
+  const props = PropertiesService.getScriptProperties();
+  let m = {};
+  try { m = JSON.parse(props.getProperty('API_CHAVES') || '{}') || {}; } catch (e) { m = {}; }
+  const antiga = props.getProperty('API_CHAVE');
+  if (antiga) m['Principal'] = antiga;
+  return m;
+}
+function quemPelaChave_(chave) {
+  let achou = null;
+  const m = chavesMapa_();
+  Object.keys(m).forEach(nome => { if (chaveIgual_(chave, m[nome])) achou = nome; });   // percorre todas, sem parar antes
+  return achou;
+}
+function criarChavePessoa_(nome) {
+  const props = PropertiesService.getScriptProperties();
+  const m = JSON.parse(props.getProperty('API_CHAVES') || '{}') || {};
+  m[nome] = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
+  props.setProperty('API_CHAVES', JSON.stringify(m));
+  Logger.log('Chave de ' + nome + ' (entregue só a ela, por um canal seguro):');
+  Logger.log(m[nome]);
+}
+function revogarChavePessoa_(nome) {
+  const props = PropertiesService.getScriptProperties();
+  const m = JSON.parse(props.getProperty('API_CHAVES') || '{}') || {};
+  const tinha = !!m[nome];
+  delete m[nome];
+  props.setProperty('API_CHAVES', JSON.stringify(m));
+  Logger.log(tinha ? 'Chave de ' + nome + ' apagada. O aparelho dela perde o acesso na hora.' : 'Não havia chave de ' + nome + '.');
+}
+// Rode no editor: cria (ou troca) a chave da sua esposa. O nome dela aparece na aba Registro.
+function criarChaveEsposa() { criarChavePessoa_('Esposa'); }
+function mostrarChaveEsposa() {
+  const m = chavesMapa_();
+  Logger.log(m['Esposa'] ? m['Esposa'] : 'Ainda não existe chave da Esposa. Rode criarChaveEsposa().');
+}
+function revogarChaveEsposa() { revogarChavePessoa_('Esposa'); }
+// Mostra quem tem acesso (só os nomes, nunca as chaves).
+function listarChaves() { Logger.log('Pessoas com chave: ' + Object.keys(chavesMapa_()).join(', ')); }
+
+// ---------- registro de quem mudou o quê ----------
+function registrar_(quem, fn, args) {
+  const ss = planilha_();
+  let sh = ss.getSheetByName('Registro');
+  if (!sh) {
+    sh = ss.insertSheet('Registro');
+    sh.getRange(1, 1, 1, 4).setValues([['Quando', 'Quem', 'Ação', 'Detalhes']]).setFontWeight('bold').setBackground('#e8edff');
+    sh.setFrozenRows(1);
+    sh.getRange('A2:A3000').setNumberFormat('dd/MM/yyyy HH:mm');
+  }
+  let det = '';
+  if (fn === 'lancarLote') det = (Array.isArray(args[2]) ? args[2].length : 0) + ' compras no cartão ' + args[0];
+  else { try { det = JSON.stringify(args).slice(0, 300); } catch (e) { det = ''; } }
+  sh.appendRow([new Date(), quem, fn, det]);
+  if (sh.getLastRow() > 1500) sh.deleteRows(2, 500);
 }
 
 // Guarda os IDs das últimas 400 alterações recebidas.
@@ -904,18 +1045,13 @@ function fazerBackup_() {
 }
 
 // Chamada pelo gatilho diário.
-function backupDiario() { fazerBackup_(); }
+function backupDiario() {
+  fazerBackup_();
+  if (agendaLigada_()) { try { atualizarAgenda_(); } catch (e) { Logger.log('Agenda: ' + e.message); } }
+}
 
 // Rode UMA vez no editor: liga o backup diário (de madrugada) e já faz a primeira cópia.
-function instalarBackup() {
-  ScriptApp.getProjectTriggers()
-    .filter(t => t.getHandlerFunction() === 'backupDiario')
-    .forEach(t => ScriptApp.deleteTrigger(t));
-  ScriptApp.newTrigger('backupDiario').timeBased().everyDays(1).atHour(3).create();
-  const nome = fazerBackup_();
-  Logger.log('Backup diário ligado. Primeira cópia: ' + nome);
-  Logger.log('Pasta: ' + pastaBackup_().getUrl());
-}
+function instalarBackup() { instalarGatilhos(); }   // nome antigo: agora faz tudo
 
 // Para o app: situação do backup.
 function statusBackup() {
@@ -924,11 +1060,262 @@ function statusBackup() {
   let pastaUrl = '';
   const id = props.getProperty('BACKUP_PASTA_ID');
   if (id) { try { pastaUrl = DriveApp.getFolderById(id).getUrl(); } catch (e) {} }
-  return { ultimo: props.getProperty('ULTIMO_BACKUP') || '', automatico: automatico, pastaUrl: pastaUrl, manter: BACKUP_MANTER };
+  return { ultimo: props.getProperty('ULTIMO_BACKUP') || '', automatico: automatico, pastaUrl: pastaUrl, manter: BACKUP_MANTER,
+           agenda: agendaLigada_(), agendaEm: props.getProperty('ULTIMA_AGENDA') || '' };
 }
 
 // Para o app: botão "Fazer backup agora".
 function backupAgora() {
   const nome = fazerBackup_();
   return Object.assign(statusBackup(), { nome: nome });
+}
+
+// ---------- assinaturas (v12) ----------
+// Procura gastos que se repetem todo ciclo com valor parecido, além de nomes conhecidos de assinatura.
+const ASSINATURAS_CONHECIDAS = /netflix|spotify|disney|prime video|amazon prime|youtube|\bhbo\b|\bmax\b|globoplay|deezer|apple|icloud|google one|chatgpt|openai|claude|smart ?fit|gympass|wellhub|ifood club|uber one|xbox|playstation|\bpsn\b|crunchyroll|paramount|star\+|canva|microsoft|office 365|dropbox|tidal|kindle|audible|meli\+/;
+function chaveDesc_(s) {
+  return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[0-9*#.\-\/]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+function detectarAssinaturas_(ctx, kAtual) {
+  const contas = ctx.contas.filter(c => c.ativa).map(c => chaveDesc_(c.nome)).filter(Boolean);
+  const grupos = {};
+  ctx.lancs.filter(l => (l.tipo === 'Gasto' || (l.tipo === 'Cartão' && !l.parcela)) && l.valor > 0).forEach(l => {
+    const k = chaveDesc_(l.desc), m = k.match(ASSINATURAS_CONHECIDAS);
+    const g = m ? m[0] : k;                                     // "Netflix" e "NETFLIX.COM" viram um grupo só
+    if (g) (grupos[g] = grupos[g] || []).push(l);
+  });
+  const lista = [];
+  Object.keys(grupos).forEach(k => {
+    const ls = grupos[k].slice().sort((a, b) => (a.data < b.data ? -1 : 1));
+    const ciclos = Array.from(new Set(ls.map(l => l.ciclo))).sort();
+    const valores = ls.map(l => l.valor), media = soma_(valores, v => v) / valores.length;
+    const parecidos = valores.every(v => Math.abs(v - media) <= Math.max(2, media * 0.15));
+    const conhecida = ASSINATURAS_CONHECIDAS.test(k);
+    const umPorCiclo = ls.length <= ciclos.length + 1;
+    if (!((ciclos.length >= 2 && parecidos && umPorCiclo) || conhecida)) return;
+    const ultimo = ciclos[ciclos.length - 1];
+    if (difCiclos_(ultimo, kAtual) > 2) return;                 // parou há mais de 2 ciclos
+    const ult = ls[ls.length - 1];
+    lista.push({ nome: ult.desc, valor: ult.valor, media: centavos_(media), ciclos: ciclos.length, ultimo: nomeCiclo_(ultimo),
+                 conhecida: conhecida, categoria: ult.categoria, porAno: centavos_(media * 12),
+                 cadastrada: contas.some(n => k.indexOf(n) >= 0 || n.indexOf(k) >= 0) });
+  });
+  // Contas fixas com nome de assinatura também entram (para somar o custo no ano).
+  ctx.contas.filter(c => c.ativa && ASSINATURAS_CONHECIDAS.test(chaveDesc_(c.nome))).forEach(c => {
+    const mc = chaveDesc_(c.nome).match(ASSINATURAS_CONHECIDAS)[0];
+    if (lista.some(x => chaveDesc_(x.nome).indexOf(mc) >= 0)) return;
+    lista.push({ nome: c.nome, valor: c.valor, media: c.valor, ciclos: 0, ultimo: '', conhecida: true, categoria: c.categoria,
+                 porAno: centavos_(c.valor * 12), cadastrada: true, fixa: true });
+  });
+  return lista.sort((a, b) => b.porAno - a.porAno);
+}
+
+// ---------- busca nos lançamentos (v12) ----------
+function buscarLancamentos(termo) {
+  planilha_();
+  const t = chaveDesc_(termo);
+  if (t.length < 2) throw new Error('Digite pelo menos 2 letras.');
+  const tipos = ['Conta fixa', 'Fatura', 'Gasto', 'Entrada', 'Cartão', 'Planejado', 'A receber'];
+  const achados = lerLancamentos_().filter(l => tipos.indexOf(l.tipo) >= 0 &&
+    (chaveDesc_(l.desc).indexOf(t) >= 0 || chaveDesc_(l.categoria) === t));
+  achados.sort((a, b) => (b.data > a.data ? 1 : b.data < a.data ? -1 : b.linha - a.linha));
+  const porCiclo = {};
+  achados.forEach(l => {
+    const p = porCiclo[l.ciclo] = porCiclo[l.ciclo] || { ciclo: l.ciclo, nome: nomeCiclo_(l.ciclo), saidas: 0, entradas: 0, qtd: 0 };
+    if (l.tipo === 'Entrada' || l.tipo === 'A receber') p.entradas = centavos_(p.entradas + l.valor); else p.saidas = centavos_(p.saidas + l.valor);
+    p.qtd++;
+  });
+  return {
+    termo: termo, total: achados.length,
+    saidas: centavos_(soma_(achados.filter(l => l.tipo !== 'Entrada' && l.tipo !== 'A receber'), l => l.valor)),
+    entradas: centavos_(soma_(achados.filter(l => l.tipo === 'Entrada' || l.tipo === 'A receber'), l => l.valor)),
+    porCiclo: Object.keys(porCiclo).sort().reverse().map(k => porCiclo[k]),
+    itens: achados.slice(0, 150).map(l => ({ data: l.data ? diaMes_(l.data) : '', ano: l.data ? l.data.slice(0, 4) : '', ciclo: nomeCiclo_(l.ciclo),
+      desc: l.desc, valor: l.valor, tipo: l.tipo, categoria: l.categoria, parcela: l.parcela }))
+  };
+}
+
+// ---------- relatório em PDF (v12) ----------
+// O app monta o relatório (HTML simples) e aqui ele vira PDF numa pasta do Drive.
+const RELATORIO_PASTA = 'Contas Wesley - Relatórios';
+function gerarPdf(html, nome) {
+  html = String(html || '');
+  if (!html || html.length > 1500000) throw new Error('Relatório vazio ou grande demais.');
+  const props = PropertiesService.getScriptProperties();
+  let pasta = null;
+  const id = props.getProperty('RELATORIO_PASTA_ID');
+  if (id) { try { pasta = DriveApp.getFolderById(id); if (pasta.isTrashed()) pasta = null; } catch (e) { pasta = null; } }
+  if (!pasta) {
+    const achou = DriveApp.getFoldersByName(RELATORIO_PASTA);
+    pasta = achou.hasNext() ? achou.next() : DriveApp.createFolder(RELATORIO_PASTA);
+    props.setProperty('RELATORIO_PASTA_ID', pasta.getId());
+  }
+  const titulo = String(nome || 'Relatório').replace(/[\\/:*?"<>|]/g, '-').slice(0, 80);
+  const pdf = Utilities.newBlob(html, MimeType.HTML, titulo + '.html').getAs(MimeType.PDF).setName(titulo + '.pdf');
+  const arq = pasta.createFile(pdf);
+  return { nome: arq.getName(), url: arq.getUrl(), pastaUrl: pasta.getUrl() };
+}
+
+// ---------- lembretes no Google Agenda (v12) ----------
+const AGENDA_NOME = 'Contas Wesley';
+function agendaLigada_() { return PropertiesService.getScriptProperties().getProperty('AGENDA_ON') === '1'; }
+function calendario_() {
+  const props = PropertiesService.getScriptProperties();
+  const id = props.getProperty('AGENDA_ID');
+  let cal = id ? CalendarApp.getCalendarById(id) : null;
+  if (!cal) {
+    const achou = CalendarApp.getCalendarsByName(AGENDA_NOME);
+    cal = achou.length ? achou[0] : CalendarApp.createCalendar(AGENDA_NOME, { color: CalendarApp.Color.BLUE });
+    props.setProperty('AGENDA_ID', cal.getId());
+  }
+  return cal;
+}
+// Apaga e recria os lembretes de hoje até o fim do próximo ciclo. Só mexe na agenda "Contas Wesley".
+function atualizarAgenda_() {
+  const cal = calendario_(), d = getDados();
+  const p = d.hoje.split('-').map(Number), hoje = new Date(p[0], p[1] - 1, p[2], 0, 0);
+  const fim = new Date(hoje.getTime() + 80 * 86400000);
+  cal.getEvents(new Date(hoje.getTime() - 86400000), fim).forEach(e => e.deleteEvent());
+  const itens = {}, add = (titulo, iso) => { if (iso && iso >= d.hoje) itens[iso + '|' + titulo] = [titulo, iso]; };
+  [d, d.prox].forEach(c => {
+    (c.fixas || []).filter(f => !f.ok).forEach(f => add('Vence: ' + f.nome, f.venc));
+    (c.faturas || []).filter(f => !f.ok).forEach(f => add('Fatura ' + f.nome + ' vence', f.venc));
+    (c.planejados || []).forEach(x => add('Pagar: ' + x.desc, x.iso));
+    (c.recebiveis || []).forEach(x => add('Receber: ' + x.desc, x.iso));
+  });
+  Object.keys(itens).forEach(k => {
+    const titulo = itens[k][0], q = itens[k][1].split('-').map(Number);
+    const ini = new Date(q[0], q[1] - 1, q[2], 9, 0);
+    const ev = cal.createEvent(titulo, ini, new Date(ini.getTime() + 15 * 60000),
+      { description: 'Lembrete do app Contas. Quando pagar, marque no app.' });
+    ev.removeAllReminders();
+    ev.addPopupReminder(0);          // às 9h do dia
+    ev.addPopupReminder(24 * 60);    // às 9h do dia anterior
+  });
+  PropertiesService.getScriptProperties().setProperty('ULTIMA_AGENDA', new Date().toISOString());
+  return Object.keys(itens).length;
+}
+function configurarAgenda(ligar) {
+  PropertiesService.getScriptProperties().setProperty('AGENDA_ON', ligar ? '1' : '0');
+  if (ligar) atualizarAgenda_();
+  else {
+    const id = PropertiesService.getScriptProperties().getProperty('AGENDA_ID');
+    const cal = id ? CalendarApp.getCalendarById(id) : null;
+    if (cal) { const agora = new Date(); cal.getEvents(new Date(agora.getTime() - 86400000), new Date(agora.getTime() + 400 * 86400000)).forEach(e => e.deleteEvent()); }
+  }
+  return statusBackup();
+}
+function atualizarAgendaAgora() {
+  if (!agendaLigada_()) throw new Error('Os lembretes no Google Agenda estão desligados.');
+  atualizarAgenda_();
+  return statusBackup();
+}
+// Depois de cada mudança, atualiza a Agenda 1 minuto depois (várias mudanças seguidas viram uma atualização só).
+function agendarAtualizacaoAgenda_() {
+  if (!agendaLigada_()) return;
+  if (ScriptApp.getProjectTriggers().some(t => t.getHandlerFunction() === 'atualizarAgendaGatilho')) return;
+  ScriptApp.newTrigger('atualizarAgendaGatilho').timeBased().after(60 * 1000).create();
+}
+function atualizarAgendaGatilho() {
+  ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === 'atualizarAgendaGatilho').forEach(t => ScriptApp.deleteTrigger(t));
+  if (agendaLigada_()) atualizarAgenda_();
+}
+
+// ---------- importação de fatura em lote (v13) ----------
+// lista = [{ data: 'aaaa-mm-dd', desc, valor, parcela: '3/10' ou '', categoria }]
+// ciclo = ciclo (aaaa-mm) em que esta fatura é paga.
+function conferirLote(cartaoId, ciclo, lista) {
+  planilha_();
+  const norm = s => chaveDesc_(s).replace(/\s+/g, '');
+  const existentes = lerLancamentos_().filter(l => l.tipo === 'Cartão' && l.ref === cartaoId);
+  const usados = {};
+  return (Array.isArray(lista) ? lista : []).map(it => {
+    const v = num_(it.valor), n = norm(it.desc);
+    const achou = existentes.find(e => {
+      if (usados[e.linha] || Math.abs(e.valor - v) > 0.02) return false;
+      if (it.parcela && e.parcela && e.parcela === it.parcela) return true;
+      const mesmaData = e.data && it.data && Math.abs(difDias_(e.data, it.data)) <= 1;
+      const ne = norm(e.desc);
+      const parecida = n && ne && (ne.indexOf(n.slice(0, 6)) >= 0 || n.indexOf(ne.slice(0, 6)) >= 0);
+      return mesmaData || (parecida && e.ciclo === ciclo);
+    });
+    if (achou) usados[achou.linha] = true;     // cada lançamento antigo só “cobre” uma compra da fatura
+    return { dup: !!achou, motivo: achou ? 'Parece o mesmo que “' + achou.desc + '” já lançado' : '' };
+  });
+}
+
+function lancarLote(cartaoId, ciclo, lista, informado) {
+  return comLock_(() => {
+    lista = Array.isArray(lista) ? lista : [];
+    if (!lista.length) throw new Error('Nenhuma compra para lançar.');
+    if (lista.length > 300) throw new Error('No máximo 300 compras por vez.');
+    const cartao = lerCartoes_().find(x => x.id === cartaoId);
+    if (!cartao) throw new Error('Cartão não encontrado.');
+    const aberto = cicloAberto_();
+    let k = ciclo || aberto;
+    if (difCiclos_(aberto, k) < 0) k = aberto;               // nunca num ciclo já fechado
+
+    const linhas = [];
+    lista.forEach(it => {
+      const desc = String(it.desc || '').trim().slice(0, 80), v = num_(it.valor);
+      if (!desc || !(v > 0) || !/^\d{4}-\d{2}-\d{2}$/.test(String(it.data || ''))) return;
+      const data = isoParaData_(it.data), cat = it.categoria || 'Outros';
+      let p = 1, n = 1;
+      const m = /^(\d{1,2})\/(\d{1,2})$/.exec(String(it.parcela || ''));
+      if (m) { p = Number(m[1]); n = Number(m[2]); if (p < 1 || n < p || n > 48) { p = 1; n = 1; } }
+      if (n === 1) linhas.push([data, dataDaChave_(k), desc, v, 'Cartão', cat, cartao.id, '', '']);
+      else for (let i = p; i <= n; i++)                      // a parcela desta fatura e as seguintes
+        linhas.push([data, dataDaChave_(somaCiclos_(k, i - p)), desc, v, 'Cartão', cat, cartao.id, i + '/' + n, '']);
+    });
+    if (!linhas.length) throw new Error('Nenhuma compra válida na lista.');
+    const sh = aba_(ABA.lanc);
+    sh.getRange(sh.getLastRow() + 1, 1, linhas.length, 9).setValues(linhas);
+
+    if (!vazio_(informado) && num_(informado) > 0) {         // valor total da fatura, como o banco cobra
+      apagarLinhas_(lerLancamentos_().filter(l => l.ciclo === k && l.tipo === 'Fatura informada' && l.ref === cartao.id).map(l => l.linha));
+      sh.appendRow([new Date(), dataDaChave_(k), 'Valor informado da fatura ' + cartao.nome, num_(informado), 'Fatura informada', '', cartao.id, '', '']);
+    }
+  });
+}
+
+// ---------- exportar (v13) ----------
+function exportarCsv() {
+  planilha_();
+  const lin = ['Data;Ciclo;Descrição;Valor;Tipo;Categoria;Referência;Parcela'];
+  const q = s => '"' + String(s == null ? '' : s).replace(/"/g, '""') + '"';
+  lerLancamentos_().sort((a, b) => (a.data < b.data ? -1 : a.data > b.data ? 1 : a.linha - b.linha)).forEach(l => {
+    lin.push([l.data, l.ciclo, q(l.desc), String(l.valor).replace('.', ','), q(l.tipo), q(l.categoria), q(l.ref), q(l.parcela)].join(';'));
+  });
+  return { nome: 'lancamentos-' + hoje_() + '.csv', csv: '\uFEFF' + lin.join('\r\n'), linhas: lin.length - 1 };
+}
+
+// ---------- orçamento por categoria (v13) ----------
+function salvarOrcamentos(obj) {
+  return comLock_(() => {
+    const limpo = {};
+    Object.keys(obj || {}).forEach(cat => {
+      if (LISTA_CATEGORIAS.indexOf(cat) < 0) return;
+      const v = num_(obj[cat]);
+      if (v > 0) limpo[cat] = centavos_(v);
+    });
+    setConfig_('Orçamentos', JSON.stringify(limpo));
+  });
+}
+
+// ---------- gatilhos (v13) ----------
+// Rode UMA vez no editor. Liga: backup diário, aquecimento do cache e limpeza do cache ao editar a planilha na mão.
+function instalarGatilhos() {
+  ['backupDiario', 'aquecerCache', 'aoEditarPlanilha'].forEach(nome => {
+    ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === nome).forEach(t => ScriptApp.deleteTrigger(t));
+  });
+  ScriptApp.newTrigger('backupDiario').timeBased().everyDays(1).atHour(3).create();
+  ScriptApp.newTrigger('aquecerCache').timeBased().everyMinutes(10).create();
+  ScriptApp.newTrigger('aoEditarPlanilha').forSpreadsheet(planilha_()).onEdit().create();
+  const nome = fazerBackup_();
+  Logger.log('Gatilhos ligados. Primeira cópia de backup: ' + nome);
+  Logger.log('Pasta: ' + pastaBackup_().getUrl());
+  CalendarApp.getDefaultCalendar();   // só para pedir a permissão da Agenda junto
+  aquecerCache();
+  Logger.log('Pronto. Os lembretes no Google Agenda são ligados pelo app, em Configurações.');
 }
