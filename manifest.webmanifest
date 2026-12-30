@@ -93,7 +93,13 @@
           "name": "arquivo",
           "accept": [
             "image/*",
-            "application/pdf"
+            "application/pdf",
+            "text/csv",
+            "text/plain",
+            "application/x-ofx",
+            "application/octet-stream",
+            ".ofx",
+            ".csv"
           ]
         }
       ]

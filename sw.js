@@ -1,15 +1,16 @@
-/* Contas Wesley - service worker (v4)
+/* Contas Wesley - service worker (v9)
  * - Guarda a "casca" do app no aparelho para abrir rápido e sem internet.
  * - Os dados ficam numa cópia criptografada feita pelo próprio app (não aqui).
  * - Recebe o que você compartilha de outros apps (comprovante, print, texto) e entrega para o app.
  * Ao mudar qualquer arquivo do app, aumente o número da VERSAO para o celular baixar a nova versão.
  */
-const VERSAO = 'wrkz-v8';
+const VERSAO = 'wrkz-v9';
 const COMPARTILHADO = 'wrkz-compartilhado';
 const ARQUIVOS = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './icon-maskable.png'];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(VERSAO).then((c) => c.addAll(ARQUIVOS)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(VERSAO).then((c) => c.addAll(ARQUIVOS)
+    .then(() => c.addAll(['./pdf.min.js', './pdf.worker.min.js']).catch(() => {}))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {
