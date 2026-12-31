@@ -1,5 +1,5 @@
 /**
- * Contas Wesley v15 - API do aplicativo + backup + Agenda + PDF + importação de fatura + orçamento + cache.
+ * Contas Wesley v16 - API do aplicativo + backup + Agenda + PDF + importação de fatura + orçamento + cache.
  * Lê e grava na planilha. Todas as contas são feitas aqui; a planilha guarda só os dados.
  * Na primeira execução, cria sozinho a aba Objetivos e atualiza a lista de tipos da aba Lançamentos.
  *
@@ -36,6 +36,9 @@
  *
  * Novidade da v15:
  * - A conferência com o extrato pode corrigir e excluir lançamentos junto com os novos, tudo de uma vez.
+ *
+ * Novidade da v16:
+ * - Estorno e cashback entram na fatura do cartão com valor negativo e abatem do total.
  */
 const ABA = { config: 'Config', contas: 'Contas', cartoes: 'Cartões', lanc: 'Lançamentos', hist: 'Histórico', obj: 'Objetivos', lim: 'Limites' };
 const CFG_EDITAVEL = ['Salário líquido', 'Saldo antes do salário', 'Limite da conta',
@@ -378,7 +381,7 @@ function categorias_(k, ctx, c) {
     if (pagos.length) valor = soma_(pagos, l => l.valor);
     else if (c) { const f = c.faturas.find(x => x.id === k2.id); valor = f ? f.previsto : 0; }
     if (!valor) return;
-    if (!lancado) { add('Cartão', valor); return; }
+    if (lancado <= 0) { add('Cartão', valor); return; }
     const base = Math.min(valor, lancado);
     compras.forEach(l => add(l.categoria || 'Outros', l.valor / lancado * base));
     if (valor > lancado) add('Cartão', valor - lancado);
@@ -1102,7 +1105,7 @@ function testar() {
 // O app envia um POST com o texto JSON: { "chave": "...", "fn": "nomeDaFuncao", "args": [ ... ] }
 // A resposta é sempre JSON: { "ok": true, "dados": ... } ou { "ok": false, "erro": "..." }
 
-const API_VERSAO = 15;
+const API_VERSAO = 16;
 
 // Só estas funções podem ser chamadas pelo app. Qualquer outro nome é recusado.
 const API_PERMITIDAS = ['getDados', 'salvarConfig', 'pagarConta', 'desfazerConta', 'ajustarConta',
@@ -1507,10 +1510,10 @@ function lancarLote(cartaoId, ciclo, lista, informado) {
     const linhas = [];
     lista.forEach(it => {
       const desc = String(it.desc || '').trim().slice(0, 80), v = num_(it.valor);
-      if (!desc || !(v > 0) || !/^\d{4}-\d{2}-\d{2}$/.test(String(it.data || ''))) return;
+      if (!desc || !v || !/^\d{4}-\d{2}-\d{2}$/.test(String(it.data || ''))) return;
       const data = isoParaData_(it.data), cat = it.categoria || 'Outros';
       let p = 1, n = 1;
-      const m = /^(\d{1,2})\/(\d{1,2})$/.exec(String(it.parcela || ''));
+      const m = v > 0 && /^(\d{1,2})\/(\d{1,2})$/.exec(String(it.parcela || ''));   // valor negativo = estorno ou cashback
       if (m) { p = Number(m[1]); n = Number(m[2]); if (p < 1 || n < p || n > 48) { p = 1; n = 1; } }
       if (n === 1) linhas.push([data, dataDaChave_(k), desc, v, 'Cartão', cat, cartao.id, '', '']);
       else for (let i = p; i <= n; i++)                      // a parcela desta fatura e as seguintes

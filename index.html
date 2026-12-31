@@ -740,7 +740,7 @@ function load(forcar) {
       return api('getDados', forcar === true ? [true] : []);
     })
     .then(function (d) {
-      busy(false); D = d; DADOS_EM = Date.now(); MODO_OFF = false; SRV_V = d.versao || 0; SRV_ANTIGO = !(d.versao >= 15);
+      busy(false); D = d; DADOS_EM = Date.now(); MODO_OFF = false; SRV_V = d.versao || 0; SRV_ANTIGO = !(d.versao >= 16);
       render(); atalho(); salvarCache(); sincronizar(); esconderSplash();
       if (!QUEM) api('ping').then(function (p) { QUEM = (p && p.quem) || ''; }).catch(function () {});
       if (!localStorage.getItem('wrkz_tutorial_v9')) setTimeout(function () { if (!FOLHA) folhaTutorial(0); }, 700);
@@ -756,7 +756,7 @@ function load(forcar) {
 // para não acertar a linha errada.
 var SO_ONLINE = ['efetivar', 'excluirLancamento', 'editarLancamento', 'fecharCiclo', 'lancarLote', 'lancarExtrato', 'reabrirCiclo', 'excluirCartao', 'excluirLimite'];
 var SO_V14 = ['salvarCartaoDados', 'excluirCartao', 'salvarLimite', 'excluirLimite', 'lancarExtrato', 'definirDataSalario', 'reabrirCiclo'];
-var SRV_ANTIGO = false, SRV_V = 15;
+var SRV_ANTIGO = false, SRV_V = 16;
 var ENVIANDO = 0, SERIAL = Promise.resolve(), RENDER_PENDENTE = false, DEMO = false, QUEM = '';
 function clonar(o) { return o ? JSON.parse(JSON.stringify(o)) : o; }
 function pillSalvando(on) { var e = document.getElementById('salvando'); if (e) e.hidden = !on; }
@@ -886,7 +886,7 @@ function call(fn) {
       fimEnvio(); DADOS_EM = Date.now();
       if (!ENVIANDO) { D = d; if (FOLHA === 'ajustes') folhaAjustes(); renderSeguro(); salvarCache(); }   // só a última resposta vale
       if (op.fn === 'lancar' && !desfazendo) { if (!oferecerDesfazer(op, antes, d)) toast('Salvo'); }
-      else if (!patched && !desfazendo && op.fn !== 'lancar') toast(op.fn === 'lancarLote' ? (op.args[2].length === 1 ? 'Compra lançada' : op.args[2].length + ' compras lançadas') : op.fn === 'lancarExtrato' ? 'Conferência aplicada' : 'Salvo');
+      else if (!patched && !desfazendo && op.fn !== 'lancar') toast(op.fn === 'lancarLote' ? (op.args[2].every(function (x) { return x.valor < 0; }) ? 'Créditos lançados' : op.args[2].length === 1 ? 'Compra lançada' : op.args[2].length + ' linhas lançadas') : op.fn === 'lancarExtrato' ? 'Conferência aplicada' : 'Salvo');
     }).catch(function (e) {
       fimEnvio();
       if (e.rede) { MODO_OFF = true; enfileirar(op, true); return; }
@@ -1438,7 +1438,7 @@ if (window.matchMedia) window.matchMedia('(prefers-color-scheme: dark)').addEven
 })();
 
 // ----- configurações do app (separadas dos Ajustes do orçamento) -----
-var APP_VERSAO = 'v13';
+var APP_VERSAO = 'v14';
 function folhaConfig() {
   var c = lerCofre(), conectado = !!CX;
   var h = '<h2 class="ftit">Configurações</h2>' +
@@ -2451,7 +2451,12 @@ function parseFatura(texto) {
     for (var i = 0; i < r.itens.length; i++) if (r.itens[i].desc === p.desc && Math.abs(r.itens[i].valor - p.valor) < 0.005 && r.itens[i].data <= p.data) { r.estornos.push(r.itens.splice(i, 1)[0]); return false; }
     return true;
   });
+  // Estorno parcial, cashback e outros créditos: entram na fatura com valor negativo e abatem do total.
+  var creditos = r.pagamentos.filter(function (p) { return !/\b(pagamento|pgto|pagto|saldo)\b/i.test(p.desc); });
+  r.pagamentos = r.pagamentos.filter(function (p) { return creditos.indexOf(p) < 0; });
+  var lojas = r.itens.map(function (i) { return i.desc; });
   r.soma = Math.round(r.itens.concat(r.estornos).reduce(function (s, i) { return s + i.valor; }, 0) * 100) / 100;
+  creditos.forEach(function (p) { r.itens.push({ data: p.data, desc: (lojas.indexOf(p.desc) >= 0 ? 'Estorno: ' : 'Crédito: ') + p.desc, valor: -p.valor, parcela: '', credito: p.desc }); });
   return r;
 }
 
@@ -2537,7 +2542,8 @@ function comprasPainel(k) {
   daFat.forEach(function (c) { var n = c.categoria || 'Outros'; porCat[n] = (porCat[n] || 0) + c.valor; });
   if (est.cat && !porCat[est.cat]) est.cat = '';
   var lista = est.cat ? daFat.filter(function (c) { return (c.categoria || 'Outros') === est.cat; }) : daFat;
-  var h = '<div class="painel">' + cab('Compras do cartão', daFat.length + (daFat.length === 1 ? ' compra' : ' compras') + ' nesta fatura', '', '<b class="num">' + brl(total) + '</b>') +
+  var nCo = daFat.filter(function (c) { return c.valor > 0; }).length;
+  var h = '<div class="painel">' + cab('Compras do cartão', nCo + (nCo === 1 ? ' compra' : ' compras') + (daFat.length > nCo ? ' e ' + (daFat.length - nCo) + (daFat.length - nCo === 1 ? ' crédito' : ' créditos') : '') + ' nesta fatura', '', '<b class="num">' + brl(total) + '</b>') +
     '<div class="seg" style="grid-template-columns:repeat(3,1fr);margin-bottom:10px">' + abas.map(function (a) {
       return '<button data-act="cf-fat" data-id="' + k.id + '" data-s="' + a[0] + '"' + (est.fat === a[0] ? ' class="on"' : '') + '>' + a[1] + '</button>';
     }).join('') + '</div>';
@@ -2553,7 +2559,7 @@ function comprasPainel(k) {
       return '<div class="dia-h"><span>' + (c_iso(d) ? cap(semana(d)) + ', ' + ddmm(d) : esc(d)) + '</span><span class="num">' + brl(s) + '</span></div>' + dias[d].map(function (c) {
         return '<div class="item">' + avatar(c.desc, c.categoria) + '<div class="info"><div class="nome">' + esc(c.desc) + '</div>' +
           '<div class="sub">' + esc(c.categoria || 'Outros') + (c.parcela ? ', parcela ' + c.parcela : '') + (est.fat === 'depois' ? ', paga em ' + c.ciclo : '') + '</div></div>' +
-          '<div class="valor num">' + brl(c.valor) + '</div>' +
+          '<div class="valor num' + (c.valor < 0 ? ' v-pos' : '') + '">' + (c.valor < 0 ? '− ' + brl(-c.valor) : brl(c.valor)) + '</div>' +
           '<button class="x" data-act="lexc" data-linha="' + c.linha + '" data-parc="' + (c.parcela ? 1 : 0) + '" aria-label="Excluir">' + ico('x', 16) + '</button></div>';
       }).join('');
     }).join('');
@@ -2766,7 +2772,7 @@ function impTexto(texto) {
   var ciclo = cicloCompra(ult, k);
   if (difC(D.ciclo.chave, ciclo) < 0) ciclo = D.ciclo.chave;
   IMP.ciclo = ciclo;
-  IMP.cats = r.itens.map(function (i) { return sugerirCategoria(i.desc) || 'Outros'; });
+  IMP.cats = r.itens.map(function (i) { return sugerirCategoria(i.credito || i.desc) || 'Outros'; });
   IMP.nomes = r.itens.map(function (i) { return i.desc; });
   busy(true);
   api('conferirLote', [IMP.cartao, ciclo, r.itens]).then(function (fl) {
@@ -2790,15 +2796,16 @@ function impResumo() {
   var el = document.getElementById('imp-resumo'), bt = document.getElementById('imp-lancar');
   if (!el || !IMP || !IMP.r) return;
   impLerForm();
-  var n = 0, s = 0;
-  IMP.r.itens.forEach(function (it, i) { if (IMP.sel[i]) { n++; s += it.valor; } });
-  el.innerHTML = '<b class="num">' + brl(s) + '</b> em ' + n + (n === 1 ? ' compra marcada' : ' compras marcadas') + impConfere(s);
-  if (bt) { bt.textContent = n ? 'Lançar ' + n + (n === 1 ? ' compra' : ' compras') : 'Marque ao menos uma compra'; bt.disabled = !n; }
+  var n = 0, s = 0, cr = 0, vc = 0;
+  IMP.r.itens.forEach(function (it, i) { if (IMP.sel[i]) { s += it.valor; if (it.credito) { cr++; vc -= it.valor; } else n++; } });
+  var tc = cr + (cr === 1 ? ' crédito' : ' créditos');
+  el.innerHTML = '<b class="num">' + brl(s) + '</b> em ' + (n || !cr ? n + (n === 1 ? ' compra marcada' : ' compras marcadas') : '') + (cr ? (n ? ' e ' : '') + tc + ' (' + brl(vc) + ' a menos)' : '') + impConfere(s);
+  if (bt) { bt.textContent = n ? 'Lançar ' + n + (n === 1 ? ' compra' : ' compras') + (cr ? ' e ' + tc : '') : cr ? 'Lançar ' + tc : 'Marque ao menos uma compra'; bt.disabled = !n && !cr; }
 }
 // Bate o que ficará lançado com o valor da fatura no banco (serve para fatura ainda aberta).
 function impConfere(s) {
   var k = achar(D.cartoes, IMP.cartao), ja = k ? k.compras.filter(function (c) { return c.ck === IMP.ciclo; }).reduce(function (t, c) { return t + c.valor; }, 0) : 0;
-  var alvo = parse(val('imp-alvo')), tot = Math.round((s + ja) * 100) / 100, t = ja ? '. Com ' + brl(ja) + ' já lançados, a fatura fica em ' + brl(tot) : '';
+  var alvo = IMP.r.totalFatura || parse(val('imp-alvo')), tot = Math.round((s + ja) * 100) / 100, t = ja ? '. Com ' + brl(ja) + ' já lançados, a fatura fica em ' + brl(tot) : '';
   if (!(alvo > 0)) return t;
   var d = Math.round((alvo - tot) * 100) / 100;
   return t + (Math.abs(d) < 0.01 ? '. Igual ao valor do banco.' : d > 0 ? '. Ainda faltam ' + brl(d) + ' para o valor do banco.' : '. Passa ' + brl(-d) + ' do valor do banco.');
@@ -2807,12 +2814,12 @@ function impRevisao() {
   var r = IMP.r, k = D.cartoes.filter(function (x) { return x.id === IMP.cartao; })[0], nDup = IMP.flags.filter(function (f) { return f.dup; }).length;
   var conf = '';
   if (r.totalDespesas) conf = Math.abs(r.soma - r.totalDespesas) < 0.02
-    ? '<div class="aviso">Conferiu: a soma das ' + (r.itens.length + r.estornos.length) + ' compras é igual ao total de despesas da fatura (' + brl(r.totalDespesas) + ').</div>'
+    ? '<div class="aviso">Conferiu: a soma das ' + (r.itens.filter(function (x) { return !x.credito; }).length + r.estornos.length) + ' compras é igual ao total de despesas da fatura (' + brl(r.totalDespesas) + ').</div>'
     : '<div class="aviso warn">A fatura informa ' + brl(r.totalDespesas) + ' em despesas e eu li ' + brl(r.soma) + '. Confira se alguma linha faltou ou veio errada.</div>';
   var c0 = D.ciclo.chave, ciclos = [[c0, cap(nomeC(c0)) + ' (vence neste ciclo)'], [somaC(c0, 1), nomeC(somaC(c0, 1)) + ' (próximo)'], [somaC(c0, 2), nomeC(somaC(c0, 2))]];
   var h = '<h2 class="ftit">Conferir a fatura ' + esc(k ? k.nome : '') + '</h2>' + conf +
-    (nDup ? '<div class="aviso warn">' + nDup + (nDup === 1 ? ' compra parece já lançada' : ' compras parecem já lançadas') + ' e vieram desmarcadas.</div>' : '') +
-    (r.pagamentos.length ? '<p class="dica">Ignorei ' + r.pagamentos.length + (r.pagamentos.length === 1 ? ' linha' : ' linhas') + ' de pagamento ou crédito: ' + r.pagamentos.map(function (p) { return esc(p.desc) + ' ' + brl(p.valor); }).join('; ') + '. O total da fatura já desconta isso.</p>' : '') +
+    (nDup ? '<div class="aviso warn">' + nDup + (nDup === 1 ? ' linha parece já lançada' : ' linhas parecem já lançadas') + ' e vieram desmarcadas.</div>' : '') +
+    (r.pagamentos.length ? '<p class="dica">Ignorei ' + r.pagamentos.length + (r.pagamentos.length === 1 ? ' pagamento' : ' pagamentos') + ' da fatura anterior: ' + r.pagamentos.map(function (p) { return esc(p.desc) + ' ' + brl(p.valor); }).join('; ') + '.</p>' : '') +
     (r.estornos.length ? '<p class="dica">Deixei de fora, porque a compra foi devolvida: ' + r.estornos.map(function (p) { return esc(p.desc) + ' ' + brl(p.valor); }).join('; ') + '.</p>' : '') +
     '<label class="campo"><span>Esta fatura é paga em</span><select id="imp-ciclo">' + opts(ciclos, IMP.ciclo) + '</select></label>' +
     (r.totalFatura ? '<label class="check"><input type="checkbox" id="imp-inf" checked> Definir o valor da fatura como ' + brl(r.totalFatura) + ' (o total que o banco cobra, já descontando pagamentos)</label>' : '<label class="campo"><span>Valor atual da fatura no app do banco (opcional)</span><input id="imp-alvo" class="num" inputmode="decimal" placeholder="0,00"></label>') +
@@ -2821,7 +2828,7 @@ function impRevisao() {
   h += r.itens.map(function (it, i) {
     var f = IMP.flags[i] || {}, parc = it.parcela ? '<span class="tag">Parcela ' + esc(it.parcela) + '</span>' : '';
     return '<div class="imp-row' + (f.dup ? ' dup' : '') + '"><input type="checkbox" id="imp-c-' + i + '" data-act="imp-marca"' + (IMP.sel[i] ? ' checked' : '') + ' aria-label="Lançar esta compra">' +
-      '<div class="d"><input id="imp-d-' + i + '" value="' + esc(IMP.nomes[i]) + '" aria-label="Nome do estabelecimento"></div><b class="v num">' + brl(it.valor) + '</b>' +
+      '<div class="d"><input id="imp-d-' + i + '" value="' + esc(IMP.nomes[i]) + '" aria-label="Nome do estabelecimento"></div><b class="v num' + (it.credito ? ' v-pos' : '') + '">' + (it.credito ? '− ' + brl(-it.valor) : brl(it.valor)) + '</b>' +
       '<div class="imp-sub"><span>' + ddmm(it.data) + '</span>' + parc + '<select id="imp-k-' + i + '" aria-label="Categoria">' + opts(D.listaCategorias.filter(function (c) { return c !== 'Reserva'; }), IMP.cats[i]) + '</select>' +
       (f.dup ? '<span class="v-warn">' + esc(f.motivo) + '</span>' : '') + '</div></div>';
   }).join('');
@@ -2838,9 +2845,10 @@ function impConfirmar() {
     var nome = String(IMP.nomes[i] || it.desc).trim();
     if (!nome) return;
     itens.push({ data: it.data, desc: nome, valor: it.valor, parcela: it.parcela, categoria: IMP.cats[i] });
-    aprender(nome, IMP.cats[i], true);
+    if (!it.credito) aprender(nome, IMP.cats[i], true);
   });
   if (!itens.length) { toast('Marque ao menos uma compra', true); return; }
+  if (SRV_V < 16 && itens.some(function (x) { return x.valor < 0; })) { toast('Para lançar os créditos, falta atualizar o Servidor no Apps Script (Nova versão).', true); return; }
   salvarCache();
   var inf = document.getElementById('imp-inf') && document.getElementById('imp-inf').checked ? r.totalFatura : parse(val('imp-alvo')) > 0 ? parse(val('imp-alvo')) : '';
   var cartao = IMP.cartao, ciclo = IMP.ciclo;
@@ -2939,7 +2947,7 @@ function apiDemo(fn, args) {
 function entrarDemo() {
   DEMO = true; CX = { url: 'demo', chave: 'demo' };
   esconderTrava(); fecharFolha();
-  D = null; MESI = 0; SRV_ANTIGO = false; SRV_V = 15; D = demoDados(); PAG = 'inicio'; MODO_OFF = false;
+  D = null; MESI = 0; SRV_ANTIGO = false; SRV_V = 16; D = demoDados(); PAG = 'inicio'; MODO_OFF = false;
   render(); esconderSplash(); toast('Demonstração com dados fictícios. Nada é salvo.');
 }
 function sairDemo() {
@@ -4016,7 +4024,7 @@ function pgCartao() {
 
     var editor = function (rotulo, f, ciclo, idCampo) {
       var falta = f.informado !== null ? Math.round((f.informado - f.lancado) * 100) / 100 : 0;
-      var origem = f.informado !== null ? 'Valor informado. Compras lançadas: ' + brl(f.lancado) + (falta > 0.01 ? '. <span class="v-warn">Falta detalhar ' + brl(falta) + '</span>' : falta < -0.01 ? '. <span class="v-warn">Lançado ' + brl(-falta) + ' a mais</span>' : '. Tudo detalhado') : 'Soma das compras lançadas';
+      var origem = f.informado !== null ? 'Valor informado. Compras lançadas: ' + brl(f.lancado) + (falta > 0.01 ? '. <span class="v-warn">Falta detalhar ' + brl(falta) + '</span>' : falta < -0.01 ? '. <span class="v-warn">' + brl(-falta) + ' a mais que o banco. Se for estorno ou cashback, importe a fatura de novo.</span>' : '. Tudo detalhado') : 'Soma das compras lançadas';
       return '<div class="fat-edit"><div class="info"><div class="nome">' + rotulo + '</div><div class="sub">' + origem + '</div>' +
         (f.informado !== null ? '<button class="btn sm" style="margin-top:6px" data-act="limpar-fat" data-id="' + k.id + '" data-ciclo="' + ciclo + '">Usar soma das compras</button>' : '') + '</div>' +
         '<input class="inp-pg num" id="' + idCampo + '" data-act="aj-fatura" data-id="' + k.id + '" data-ciclo="' + ciclo + '" inputmode="decimal" value="' + dec(f.previsto) + '" aria-label="Valor da fatura"></div>';
