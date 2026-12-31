@@ -1438,7 +1438,7 @@ if (window.matchMedia) window.matchMedia('(prefers-color-scheme: dark)').addEven
 })();
 
 // ----- configurações do app (separadas dos Ajustes do orçamento) -----
-var APP_VERSAO = 'v12';
+var APP_VERSAO = 'v13';
 function folhaConfig() {
   var c = lerCofre(), conectado = !!CX;
   var h = '<h2 class="ftit">Configurações</h2>' +
@@ -2654,8 +2654,28 @@ function carregarPdfJs() {
   });
 }
 // Junta os pedaços de texto de cada página em linhas (mesma altura = mesma linha, da esquerda para a direita).
+// Fatura em duas colunas: procura duas fileiras de datas e devolve onde uma coluna termina e a outra começa.
+function divisaDeColunas(it) {
+  var dt = it.filter(function (p) { return /^\d{2}\/\d{2}(?![\/\d])/.test(p.s.trim()); }).sort(function (a, b) { return a.x - b.x; });
+  if (dt.length < 6) return null;
+  var corte = 0, maior = 0;
+  for (var i = 1; i < dt.length; i++) if (dt[i].x - dt[i - 1].x > maior) { maior = dt[i].x - dt[i - 1].x; corte = i; }
+  if (maior < 120 || corte < 3 || dt.length - corte < 3) return null;
+  var x2 = dt[corte].x, x1 = dt[corte - 1].x, dir = dt.slice(corte), esq = dt.slice(0, corte), alt = function (l) { return l.map(function (p) { return p.y; }); };
+  // só as linhas que têm data, para o texto corrido do topo não atrapalhar
+  var fim = x1, faixa = it.filter(function (p) { return p.x > x1 && p.x < x2 - 40 && p.x + p.w < x2 && alt(esq).some(function (y) { return Math.abs(y - p.y) <= 2.5; }); });
+  faixa.forEach(function (p) { fim = Math.max(fim, p.x + p.w); });
+  return { x: Math.max(fim + 1, x2 - 40), ini: Math.max.apply(null, alt(dir).concat(alt(esq))) };
+}
 function linhasDaPagina(items) {
   var it = items.filter(function (i) { return i.str && i.str.trim(); }).map(function (i) { return { s: i.str, x: i.transform[4], y: i.transform[5], w: i.width || 0 }; });
+  var c = divisaDeColunas(it);
+  if (!c) return montarLinhas(it);
+  // acima da primeira data a página é lida inteira; dali para baixo, uma coluna de cada vez
+  var topo = it.filter(function (p) { return p.y > c.ini + 2.5; }), resto = it.filter(function (p) { return p.y <= c.ini + 2.5; });
+  return montarLinhas(topo).concat(montarLinhas(resto.filter(function (p) { return p.x < c.x; })), montarLinhas(resto.filter(function (p) { return p.x >= c.x; })));
+}
+function montarLinhas(it) {
   it.sort(function (a, b) { return b.y - a.y || a.x - b.x; });
   var linhas = [];
   it.forEach(function (p) {
