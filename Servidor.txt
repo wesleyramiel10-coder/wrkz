@@ -1,5 +1,5 @@
 /**
- * Contas Wesley v13 - API do aplicativo + backup + Agenda + PDF + importação de fatura + orçamento + cache.
+ * Contas Wesley v15 - API do aplicativo + backup + Agenda + PDF + importação de fatura + orçamento + cache.
  * Lê e grava na planilha. Todas as contas são feitas aqui; a planilha guarda só os dados.
  * Na primeira execução, cria sozinho a aba Objetivos e atualiza a lista de tipos da aba Lançamentos.
  *
@@ -27,10 +27,19 @@
  * - Importação de fatura em lote (conferirLote e lancarLote), com checagem de duplicidade.
  * - Uma chave por pessoa (criarChaveEsposa) e aba Registro com quem mudou o quê.
  * - Rode instalarGatilhos() uma vez: liga backup diário, aquecimento do cache e limpeza do cache ao editar a planilha.
+ *
+ * Novidade da v14:
+ * - Feriados nacionais entram na conta do 1º dia útil, e a data do salário de um mês pode ser informada no app.
+ * - Os próximos 6 ciclos vão completos para o app (ver, ajustar e simular janeiro em diante).
+ * - Cadastro de cartões pelo app, limites de crédito (aba Limites) e conciliação do extrato do banco.
+ * - Fechar o ciclo pode levar as pendências para o próximo, e o último fechamento pode ser desfeito.
+ *
+ * Novidade da v15:
+ * - A conferência com o extrato pode corrigir e excluir lançamentos junto com os novos, tudo de uma vez.
  */
-const ABA = { config: 'Config', contas: 'Contas', cartoes: 'Cartões', lanc: 'Lançamentos', hist: 'Histórico', obj: 'Objetivos' };
+const ABA = { config: 'Config', contas: 'Contas', cartoes: 'Cartões', lanc: 'Lançamentos', hist: 'Histórico', obj: 'Objetivos', lim: 'Limites' };
 const CFG_EDITAVEL = ['Salário líquido', 'Saldo antes do salário', 'Limite da conta',
-  'Reserva já guardada', 'Meta da reserva (meses)'];
+  'Reserva já guardada', 'Meta da reserva (meses)', 'Juros do cheque especial (% ao mês)'];
 const LISTA_CATEGORIAS = ['Moradia', 'Alimentação', 'Transporte', 'Saúde', 'Educação', 'Pessoal',
   'Lazer', 'Compras', 'Dívidas', 'Dízimo', 'Pets', 'Reserva', 'Outros'];
 const TIPOS_LANC = ['Conta fixa', 'Fatura', 'Gasto', 'Entrada', 'Cartão',
@@ -85,12 +94,31 @@ function difDias_(a, b) {
 }
 function diaMes_(iso) { const p = iso.split('-'); return p[2] + '/' + p[1]; }
 
-// Primeiro dia útil do ciclo (pula sábado e domingo; feriados não entram).
+// Feriados nacionais (fixos e os que dependem da Páscoa).
+function feriado_(iso) {
+  if (['01-01', '04-21', '05-01', '09-07', '10-12', '11-02', '11-15', '11-20', '12-25'].indexOf(iso.slice(5)) >= 0) return true;
+  const y = Number(iso.slice(0, 4)), a = y % 19, b = Math.floor(y / 100), c = y % 100;
+  const d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7;
+  const m = Math.floor((a + 11 * h + 22 * l) / 451), n = h + l - 7 * m + 114;
+  const pascoa = Date.UTC(y, Math.floor(n / 31) - 1, n % 31 + 1);
+  return [-48, -47, -2, 60].some(q => new Date(pascoa + q * 86400000).toISOString().slice(0, 10) === iso);
+}
+// Datas de salário informadas no app ({ '2027-01': '2026-12-30' }): valem no lugar do 1º dia útil.
+let SAL_DATAS_ = null;
+function datasSalario_() {
+  if (!SAL_DATAS_) {
+    try { SAL_DATAS_ = JSON.parse(PropertiesService.getScriptProperties().getProperty('DATAS_SALARIO') || '{}') || {}; } catch (e) { SAL_DATAS_ = {}; }
+  }
+  return SAL_DATAS_;
+}
+// Dia em que o salário do ciclo cai: a data informada ou o primeiro dia útil do mês (pula fim de semana e feriado).
 function diaUtil_(k) {
+  if (datasSalario_()[k]) return datasSalario_()[k];
   const p = k.split('-').map(Number);
-  for (let d = 1; d <= 7; d++) {
-    const semana = new Date(Date.UTC(p[0], p[1] - 1, d)).getUTCDay();
-    if (semana !== 0 && semana !== 6) return k + '-' + pad2_(d);
+  for (let d = 1; d <= 10; d++) {
+    const iso = k + '-' + pad2_(d), semana = new Date(Date.UTC(p[0], p[1] - 1, d)).getUTCDay();
+    if (semana !== 0 && semana !== 6 && !feriado_(iso)) return iso;
   }
 }
 
@@ -102,7 +130,8 @@ function dataNoMes_(k, dia) {
 }
 // Ciclo do salário a que uma data pertence: antes do 1º dia útil do mês, ainda é o ciclo do mês anterior.
 function cicloDaData_(iso) {
-  const k = iso.slice(0, 7);
+  const k = iso.slice(0, 7), seg = somaCiclos_(k, 1);
+  if (iso >= diaUtil_(seg)) return seg;                       // salário adiantado: já é o próximo ciclo
   return iso < diaUtil_(k) ? somaCiclos_(k, -1) : k;
 }
 // Vencimento de uma conta fixa no ciclo k (pode cair no mês seguinte e continuar contando neste ciclo).
@@ -157,6 +186,11 @@ function migrar_() {
       .setFontWeight('bold').setBackground('#e8edff');
     props.setProperty('MIGRADO_V13', '1');
   }
+  if (!props.getProperty('MIGRADO_V14')) {
+    ss.getSheetByName(ABA.cartoes).getRange(1, 6, 1, 2).setValues([['Limite', 'Juros do rotativo (% ao mês)']])
+      .setFontWeight('bold').setBackground('#e8edff');
+    props.setProperty('MIGRADO_V14', '1');
+  }
 }
 
 // ---------- leitura ----------
@@ -183,8 +217,19 @@ function lerContas_() {
 function lerCartoes_() {
   return aba_(ABA.cartoes).getDataRange().getValues().slice(1).map((r, i) => ({
     linha: i + 2, id: String(r[0]), nome: String(r[1]),
-    fech: Number(r[2]) || 0, venc: Number(r[3]) || 0, ativo: r[4] === true
+    fech: Number(r[2]) || 0, venc: Number(r[3]) || 0, ativo: r[4] === true,
+    limite: Number(r[5]) || 0, juros: Number(r[6]) || 0
   })).filter(k => k.id && k.nome);
+}
+
+// Aba Limites: outros lugares onde você tem crédito (lojas, empréstimo pré-aprovado, outra conta).
+function lerLimites_() {
+  const sh = aba_(ABA.lim);
+  if (!sh) return [];
+  return sh.getDataRange().getValues().slice(1).map((r, i) => ({
+    linha: i + 2, id: String(r[0]), nome: String(r[1]), tipo: String(r[2]) || 'Outro', limite: Number(r[3]) || 0,
+    usado: Number(r[4]) || 0, juros: Number(r[5]) || 0, obs: String(r[6] || '')
+  })).filter(x => x.id && x.nome);
 }
 
 function lerLancamentos_() {
@@ -347,7 +392,7 @@ function ordenarPorData_(a, b) { return b.data > a.data ? 1 : b.data < a.data ? 
 // A primeira leitura do dia (ou depois de uma gravação) calcula tudo; as seguintes saem do cache do Google.
 const CACHE_TTL = 900;      // segundos (o gatilho renova a cada 10 minutos)
 const CACHE_PARTE = 40000;  // caracteres por pedaço (o limite do Google é 100 KB por valor)
-function cacheBase_() { return 'dados_' + hoje_(); }
+function cacheBase_() { return 'dados_v' + API_VERSAO + '_' + hoje_(); }
 function cacheLer_() {
   const c = CacheService.getScriptCache(), base = cacheBase_();
   const n = Number(c.get(base + '_n') || 0);
@@ -410,12 +455,12 @@ function calcularDados_() {
   // Extrato do ciclo: só o que entrou e saiu da conta de verdade
   const extrato = ctx.lancs.filter(l => l.ciclo === k && ['Conta fixa', 'Fatura', 'Gasto', 'Entrada'].indexOf(l.tipo) >= 0)
     .sort(ordenarPorData_)
-    .map(l => ({ linha: l.linha, data: l.data ? diaMes_(l.data) : '', desc: l.desc, valor: l.valor,
+    .map(l => ({ linha: l.linha, data: l.data ? diaMes_(l.data) : '', iso: l.data, desc: l.desc, valor: l.valor,
                  tipo: l.tipo, categoria: l.categoria, entrada: l.tipo === 'Entrada',
                  removivel: l.tipo === 'Gasto' || l.tipo === 'Entrada' }));
 
   // Projeção dos próximos ciclos
-  const projecao = [];
+  const projecao = [], futuros = [];
   let acumulado = livre + c.totalAReceber, prox = null;
   for (let i = 1; i <= MESES_PROJECAO; i++) {
     const ki = somaCiclos_(k, i), ci = calcularCiclo_(ki, ctx);
@@ -436,14 +481,31 @@ function calcularDados_() {
                     resultado: resultado, livre: acumulado, eventos: eventos,
                     fixasLista: ci.fixas.map(f => ({ nome: f.nome, previsto: f.previsto, categoria: f.categoria })),
                     cartaoLista: ci.faturas.map(f => ({ nome: f.nome, previsto: f.previsto })) });
+    futuros.push({ chave: ki, nome: ci.nome, mes: ci.mes, inicio: diaMes_(diaUtil_(ki)), salario: salario, extras: extras,
+                   fixas: ci.fixas, faturas: ci.faturas, planejados: ci.planejados, recebiveis: ci.aReceber,
+                   totFixas: ci.fixasPrevisto, totFaturas: ci.faturasPrevisto, totPlanejados: ci.faltaPlanejados + ci.totalGastos,
+                   sai: sai, sobra: resultado, livre: acumulado });
   }
 
   // Cartões: fatura deste ciclo, a próxima e as compras lançadas
+  // Quanto do limite do cartão está tomado: a fatura atual em aberto mais tudo o que já está nas próximas.
+  const usadoCartao = id => {
+    const at = c.faturas.find(f => f.id === id);
+    let tot = at && !at.ok ? at.previsto : 0;
+    const porCiclo = {};
+    ctx.lancs.filter(l => l.ref === id && l.ciclo > k && (l.tipo === 'Cartão' || l.tipo === 'Fatura informada')).forEach(l => {
+      const m = porCiclo[l.ciclo] = porCiclo[l.ciclo] || { lanc: 0, inf: null };
+      if (l.tipo === 'Cartão') m.lanc += l.valor; else m.inf = l.valor;
+    });
+    Object.keys(porCiclo).forEach(q => { tot += porCiclo[q].inf !== null ? porCiclo[q].inf : porCiclo[q].lanc; });
+    return centavos_(tot);
+  };
   const vazioFat = { previsto: 0, lancado: 0, informado: null, pago: 0, ok: false };
   const cartoes = ctx.cartoes.map(k2 => {
     const doCartao = ctx.lancs.filter(l => l.tipo === 'Cartão' && l.ref === k2.id);
     return {
       id: k2.id, nome: k2.nome, fech: k2.fech, venc: k2.venc, ativo: k2.ativo,
+      limite: k2.limite, juros: k2.juros, usado: usadoCartao(k2.id),
       atual: c.faturas.find(f => f.id === k2.id) || vazioFat,
       proxima: prox.faturas.find(f => f.id === k2.id) || vazioFat,
       depois: centavos_(soma_(doCartao.filter(l => difCiclos_(kProx, l.ciclo) > 0), l => l.valor)),
@@ -492,8 +554,8 @@ function calcularDados_() {
   try { orcamentos = JSON.parse(cfg['Orçamentos'] || '{}') || {}; } catch (e) { orcamentos = {}; }
 
   return {
-    hoje: hoje,
-    ciclo: { chave: k, nome: c.nome, mes: c.mes, inicio: diaMes_(inicio), proxSalario: diaMes_(proxSalario),
+    versao: API_VERSAO, hoje: hoje, futuros: futuros, limites: lerLimites_(), datasSalario: datasSalario_(),
+    ciclo: { inicioIso: inicio, proxIso: proxSalario, chave: k, nome: c.nome, mes: c.mes, inicio: diaMes_(inicio), proxSalario: diaMes_(proxSalario),
              dias: dias, diasTotal: diasTotal },
     saldoInicial: saldoInicial, salario: salario, entradas: c.totalEntradas, aReceber: c.totalAReceber,
     saldoAgora: saldoAgora, faltaPagar: faltaPagar, livre: livre, sobra: sobra,
@@ -571,10 +633,11 @@ function desfazerConta(id) {
   });
 }
 
-// Valor do mês de uma conta fixa (vale só para o ciclo aberto). Igual ao padrão = remove o ajuste.
-function ajustarConta(id, valor) {
+// Valor do mês de uma conta fixa (vale só para o ciclo informado; sem ciclo, o aberto). Igual ao padrão = remove o ajuste.
+function ajustarConta(id, valor, ciclo) {
   return comLock_(() => {
-    const k = cicloAberto_();
+    const aberto = cicloAberto_(), k = ciclo || aberto;
+    if (difCiclos_(aberto, k) < 0) throw new Error('Esse ciclo já foi fechado.');
     const c = lerContas_().find(x => x.id === id);
     if (!c) throw new Error('Conta não encontrada.');
     apagarLinhas_(lerLancamentos_().filter(l => l.ciclo === k && l.tipo === 'Ajuste conta' && l.ref === id).map(l => l.linha));
@@ -749,24 +812,174 @@ function salvarCartao(id, fech, venc) {
   });
 }
 
-// Edita um planejado ou um valor a receber. O ciclo é recalculado pela nova data de vencimento.
+// Edita um planejado, um valor a receber, um gasto ou uma entrada.
+// Planejado e a receber: o ciclo é recalculado pela nova data. Gasto e entrada continuam no ciclo em que foram lançados.
 // o = { desc, valor, data ('aaaa-mm-dd'), categoria }
 function editarLancamento(linha, o) {
   return comLock_(() => {
     linha = Number(linha);
     const l = lerLancamentos_().find(x => x.linha === linha);
-    if (!l || (l.tipo !== 'Planejado' && l.tipo !== 'A receber')) throw new Error('Lançamento não encontrado.');
+    if (!l || ['Planejado', 'A receber', 'Gasto', 'Entrada'].indexOf(l.tipo) < 0) throw new Error('Lançamento não encontrado.');
+    const aberto = cicloAberto_();
+    if (difCiclos_(aberto, l.ciclo) < 0) throw new Error('Esse lançamento é de um ciclo já fechado.');
     const desc = String(o.desc || '').trim();
     if (!desc) throw new Error('Informe a descrição.');
     const v = num_(o.valor);
     if (v <= 0) throw new Error('O valor precisa ser maior que zero.');
-    const iso = o.data || l.data || hoje_();
-    const aberto = cicloAberto_(), doVenc = cicloDaData_(iso);
-    const k = difCiclos_(aberto, doVenc) < 0 ? aberto : doVenc;
+    const iso = o.data || l.data || hoje_(), pend = l.tipo === 'Planejado' || l.tipo === 'A receber';
+    const doVenc = cicloDaData_(iso), k = !pend ? l.ciclo : difCiclos_(aberto, doVenc) < 0 ? aberto : doVenc;
     const sh = aba_(ABA.lanc);
     sh.getRange(linha, 1, 1, 4).setValues([[isoParaData_(iso), dataDaChave_(k), desc, v]]);
-    if (l.tipo === 'Planejado' && o.categoria) sh.getRange(linha, 6).setValue(o.categoria);
+    if ((l.tipo === 'Planejado' || l.tipo === 'Gasto') && o.categoria) sh.getRange(linha, 6).setValue(o.categoria);
   });
+}
+
+// ---------- cartões e limites (v14) ----------
+
+function proximoId_(lista, letra) {
+  const nums = lista.map(x => Number(x.id.replace(/\D/g, '')) || 0);
+  return letra + pad2_(Math.max.apply(null, [0].concat(nums)) + 1);
+}
+// o = { id (vazio = novo), nome, fech, venc, ativo, limite, juros }
+function salvarCartaoDados(o) {
+  return comLock_(() => {
+    migrar_();
+    const nome = String(o.nome || '').trim();
+    if (!nome) throw new Error('Informe o nome do cartão.');
+    if (/\d{4}/.test(nome)) throw new Error('Não coloque número de cartão no nome.');
+    const f = Math.round(num_(o.fech)), v = Math.round(num_(o.venc));
+    if (f < 1 || f > 31 || v < 1 || v > 31) throw new Error('Os dias precisam estar entre 1 e 31.');
+    const lista = lerCartoes_(), atual = o.id ? lista.find(x => x.id === o.id) : null;
+    if (o.id && !atual) throw new Error('Cartão não encontrado.');
+    const letra = lista.length ? (lista[0].id.replace(/\d+$/, '') || 'K') : 'K';
+    const linha = atual ? atual.linha : (lista.length ? Math.max.apply(null, lista.map(x => x.linha)) + 1 : 2);
+    aba_(ABA.cartoes).getRange(linha, 1, 1, 7).setValues([[atual ? atual.id : proximoId_(lista, letra), nome, f, v, o.ativo !== false,
+      vazio_(o.limite) ? '' : num_(o.limite), vazio_(o.juros) ? '' : num_(o.juros)]]);
+  });
+}
+// Só apaga cartão sem nenhum lançamento. Com lançamentos, o caminho é desativar (o histórico continua certo).
+function excluirCartao(id) {
+  return comLock_(() => {
+    const k = lerCartoes_().find(x => x.id === id);
+    if (!k) throw new Error('Cartão não encontrado.');
+    if (lerLancamentos_().some(l => l.ref === id && ['Cartão', 'Fatura', 'Fatura informada'].indexOf(l.tipo) >= 0))
+      throw new Error('Este cartão tem lançamentos. Desative em vez de excluir.');
+    aba_(ABA.cartoes).deleteRow(k.linha);
+  });
+}
+// o = { id (vazio = novo), nome, tipo, limite, usado, juros, obs }
+function salvarLimite(o) {
+  return comLock_(() => {
+    const nome = String(o.nome || '').trim();
+    if (!nome) throw new Error('Informe o nome.');
+    let sh = aba_(ABA.lim);
+    if (!sh) {
+      sh = planilha_().insertSheet(ABA.lim);
+      sh.getRange(1, 1, 1, 7).setValues([['ID', 'Onde', 'Tipo', 'Limite', 'Usado', 'Juros (% ao mês)', 'Observação']])
+        .setFontWeight('bold').setBackground('#e8edff');
+      sh.setFrozenRows(1);
+    }
+    const lista = lerLimites_(), atual = o.id ? lista.find(x => x.id === o.id) : null;
+    if (o.id && !atual) throw new Error('Limite não encontrado.');
+    const linha = atual ? atual.linha : (lista.length ? Math.max.apply(null, lista.map(x => x.linha)) + 1 : 2);
+    sh.getRange(linha, 1, 1, 7).setValues([[atual ? atual.id : proximoId_(lista, 'L'), nome, String(o.tipo || 'Outro'),
+      vazio_(o.limite) ? 0 : num_(o.limite), vazio_(o.usado) ? 0 : num_(o.usado), vazio_(o.juros) ? '' : num_(o.juros), String(o.obs || '').slice(0, 200)]]);
+  });
+}
+function excluirLimite(id) {
+  return comLock_(() => {
+    const x = lerLimites_().find(y => y.id === id);
+    if (!x) throw new Error('Limite não encontrado.');
+    aba_(ABA.lim).deleteRow(x.linha);
+  });
+}
+
+// ---------- data do salário (v14) ----------
+// Quando o salário cai fora do 1º dia útil (adiantado, por exemplo). iso vazio volta ao cálculo automático.
+function definirDataSalario(ciclo, iso) {
+  return comLock_(() => {
+    if (!/^\d{4}-\d{2}$/.test(String(ciclo))) throw new Error('Ciclo inválido.');
+    const m = Object.assign({}, datasSalario_());
+    if (vazio_(iso)) delete m[ciclo];
+    else {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(iso))) throw new Error('Data inválida.');
+      if (Math.abs(difDias_(ciclo + '-01', iso)) > 15) throw new Error('A data precisa ficar perto do começo do mês.');
+      m[ciclo] = iso;
+    }
+    PropertiesService.getScriptProperties().setProperty('DATAS_SALARIO', JSON.stringify(m));
+    SAL_DATAS_ = m;
+  });
+}
+
+// ---------- conciliação do extrato (v14) ----------
+// itens = [{ acao: 'gasto' | 'entrada' | 'conta' | 'fatura' | 'efetivar', data, desc, valor, categoria, ref, linha }]
+// abater = linhas de "Ajuste de saldo" que estes itens explicam: o ajuste diminui no mesmo valor, para não contar duas vezes.
+// mudar = [{ linha, de, para }]: corrige (para = novo valor) ou exclui (para = null) lançamentos do ciclo aberto. 'de' é o valor que o app mostrava: se não bater, nada é feito.
+function lancarExtrato(itens, abater, mudar) {
+  return comLock_(() => {
+    itens = Array.isArray(itens) ? itens : [];
+    mudar = Array.isArray(mudar) ? mudar : [];
+    if (!itens.length && !mudar.length) throw new Error('Nenhuma mudança para aplicar.');
+    if (itens.length > 300 || mudar.length > 300) throw new Error('No máximo 300 movimentos por vez.');
+    const k = cicloAberto_(), sh = aba_(ABA.lanc), lancs = lerLancamentos_(), contas = lerContas_(), cartoes = lerCartoes_();
+    const novas = [], feitas = {}, alvos = {};
+    mudar.forEach(m => {                                        // confere tudo antes de mexer na planilha
+      const l = lancs.find(x => x.linha === Number(m.linha)), excluir = m.para === null, para = excluir ? 0 : centavos_(num_(m.para));
+      if (!l || alvos[l.linha] || l.ciclo !== k || ['Gasto', 'Entrada', 'Conta fixa', 'Fatura'].indexOf(l.tipo) < 0 || Math.abs(l.valor - num_(m.de)) > 0.005) throw new Error('A planilha mudou desde a conferência. Atualize o app e confira de novo.');
+      if (!excluir && !(para >= 0)) throw new Error('Valor inválido: ' + l.desc);
+      alvos[l.linha] = { excluir: excluir, para: para };
+    });
+    let liquido = 0;                                            // saídas menos entradas do que está sendo lançado
+    itens.forEach(it => {
+      const v = centavos_(num_(it.valor)), desc = String(it.desc || '').trim().slice(0, 80);
+      if (!(v > 0) || !/^\d{4}-\d{2}-\d{2}$/.test(String(it.data || ''))) throw new Error('Movimento inválido: ' + desc);
+      const data = isoParaData_(it.data), ck = dataDaChave_(k);
+      if (it.acao === 'conta') {
+        const c = contas.find(x => x.id === it.ref);
+        if (!c || feitas['c' + it.ref] || lancs.some(l => l.ciclo === k && l.tipo === 'Conta fixa' && l.ref === it.ref)) throw new Error('Conta já paga ou não encontrada: ' + desc);
+        feitas['c' + it.ref] = 1;
+        novas.push([data, ck, c.nome, v, 'Conta fixa', c.categoria, c.id, '', '']); liquido += v;
+      } else if (it.acao === 'fatura') {
+        const c = cartoes.find(x => x.id === it.ref);
+        if (!c || feitas['f' + it.ref] || lancs.some(l => l.ciclo === k && l.tipo === 'Fatura' && l.ref === it.ref)) throw new Error('Fatura já paga ou não encontrada: ' + desc);
+        feitas['f' + it.ref] = 1;
+        novas.push([data, ck, 'Fatura ' + c.nome, v, 'Fatura', '', c.id, '', '']); liquido += v;
+      } else if (it.acao === 'efetivar') {
+        const l = lancs.find(x => x.linha === Number(it.linha));
+        if (!l || feitas['l' + it.linha] || (l.tipo !== 'Planejado' && l.tipo !== 'A receber')) throw new Error('Planejado não encontrado: ' + desc);
+        feitas['l' + it.linha] = 1;
+        const sai = l.tipo === 'Planejado';
+        sh.getRange(l.linha, 1, 1, 5).setValues([[data, ck, l.desc, v, sai ? 'Gasto' : 'Entrada']]); liquido += sai ? v : -v;
+      } else if (it.acao === 'gasto' || it.acao === 'entrada') {
+        if (!desc) throw new Error('Informe a descrição de todos os movimentos.');
+        const sai = it.acao === 'gasto';
+        novas.push([data, ck, desc, v, sai ? 'Gasto' : 'Entrada', sai ? (it.categoria || 'Outros') : '', '', '', '']); liquido += sai ? v : -v;
+      } else throw new Error('Ação inválida.');
+    });
+    if (novas.length) sh.getRange(sh.getLastRow() + 1, 1, novas.length, 9).setValues(novas);
+
+    const apagar = [];
+    Object.keys(alvos).forEach(n => { if (alvos[n].excluir) apagar.push(Number(n)); else sh.getRange(Number(n), 4).setValue(alvos[n].para); });
+    (Array.isArray(abater) ? abater : []).forEach(n => {
+      const l = lancs.find(x => x.linha === Number(n));
+      if (!l || alvos[l.linha] || l.ciclo !== k || (l.tipo !== 'Gasto' && l.tipo !== 'Entrada')) return;
+      const lado = l.tipo === 'Gasto' ? 1 : -1, usa = Math.min(l.valor, Math.max(0, liquido * lado));
+      if (usa <= 0) return;
+      liquido -= usa * lado;
+      const resta = centavos_(l.valor - usa);
+      if (resta < 0.01) apagar.push(l.linha); else sh.getRange(l.linha, 4).setValue(resta);
+    });
+    if (apagar.length) apagarLinhas_(apagar);
+  });
+}
+
+// Movimentos da conta em um ciclo qualquer (inclusive os já fechados).
+function movimentosCiclo(ciclo) {
+  planilha_();
+  return lerLancamentos_().filter(l => l.ciclo === ciclo && ['Conta fixa', 'Fatura', 'Gasto', 'Entrada'].indexOf(l.tipo) >= 0)
+    .sort(ordenarPorData_)
+    .map(l => ({ linha: l.linha, data: l.data ? diaMes_(l.data) : '', iso: l.data, desc: l.desc, valor: l.valor, tipo: l.tipo,
+                 categoria: l.categoria, entrada: l.tipo === 'Entrada', removivel: false }));
 }
 
 // ---------- metas (aba Objetivos) ----------
@@ -823,10 +1036,11 @@ function depositarObjetivo(id, valor, doSaldo) {
 
 // ---------- fechamento ----------
 
-function fecharCiclo() {
+// levar = { planejados: true, contas: [ids], faturas: [ids] }: o que não foi pago e deve aparecer no próximo ciclo.
+function fecharCiclo(levar) {
   return comLock_(() => {
     const ctx = contexto_(), hist = lerHistorico_();
-    const k = chave_(ctx.cfg['Ciclo aberto']);
+    const k = chave_(ctx.cfg['Ciclo aberto']), kp = somaCiclos_(k, 1);
     if (hist.some(h => h.ciclo === k)) throw new Error(nomeCiclo_(k) + ' já está no Histórico.');
 
     // No fechamento vale só o que foi pago de verdade.
@@ -835,9 +1049,40 @@ function fecharCiclo() {
     const saldoInicial = hist.length ? hist[hist.length - 1].saldoFinal : (Number(ctx.cfg['Saldo antes do salário']) || 0);
     const resultado = salario + c.totalEntradas - c.fixasPago - c.faturasPago - c.totalGastos;
 
+    // Pendências que passam para o próximo ciclo. A observação permite desfazer em reabrirCiclo().
+    const sh = aba_(ABA.lanc), marca = 'Veio de ' + k, l2 = levar || {};
+    if (l2.planejados) ctx.lancs.filter(l => l.ciclo === k && (l.tipo === 'Planejado' || l.tipo === 'A receber')).forEach(l => {
+      sh.getRange(l.linha, 2).setValue(dataDaChave_(kp));
+      sh.getRange(l.linha, 9).setValue(marca);
+    });
+    const venc = isoParaData_(diaUtil_(kp));
+    c.fixas.filter(f => !f.ok && (l2.contas || []).indexOf(f.id) >= 0).forEach(f =>
+      sh.appendRow([venc, dataDaChave_(kp), f.nome + ' (de ' + c.mes + ')', f.previsto, 'Planejado', f.categoria, '', '', marca + ' criado']));
+    c.faturas.filter(f => !f.ok && f.previsto > 0 && (l2.faturas || []).indexOf(f.id) >= 0).forEach(f =>
+      sh.appendRow([venc, dataDaChave_(kp), 'Fatura ' + f.nome + ' (de ' + c.mes + ')', f.previsto, 'Planejado', 'Dívidas', '', '', marca + ' criado']));
+
     aba_(ABA.hist).appendRow([dataDaChave_(k), saldoInicial, salario, c.totalEntradas, c.fixasPago,
       c.faturasPago, c.totalGastos, c.guardadoPago, resultado, saldoInicial + resultado, new Date()]);
-    setConfig_('Ciclo aberto', dataDaChave_(somaCiclos_(k, 1)));
+    setConfig_('Ciclo aberto', dataDaChave_(kp));
+  });
+}
+
+// Desfaz o último fechamento: tira o ciclo do Histórico, abre de novo e devolve as pendências levadas.
+function reabrirCiclo() {
+  return comLock_(() => {
+    const hist = lerHistorico_();
+    if (!hist.length) throw new Error('Nenhum ciclo fechado para reabrir.');
+    const k = hist[hist.length - 1].ciclo, kp = somaCiclos_(k, 1);
+    if (cicloAberto_() !== kp) throw new Error('Só dá para reabrir o último ciclo fechado.');
+    const marca = 'Veio de ' + k, sh = aba_(ABA.lanc), apagar = [];
+    lerLancamentos_().filter(l => l.obs.indexOf(marca) === 0).forEach(l => {
+      if (l.obs === marca + ' criado') { if (l.tipo === 'Planejado') apagar.push(l.linha); }
+      else if (l.tipo === 'Planejado' || l.tipo === 'A receber') { sh.getRange(l.linha, 2).setValue(dataDaChave_(k)); sh.getRange(l.linha, 9).setValue(''); }
+    });
+    if (apagar.length) apagarLinhas_(apagar);
+    const h = aba_(ABA.hist), vals = h.getDataRange().getValues();
+    for (let i = vals.length - 1; i >= 1; i--) if (vals[i][0] && chave_(vals[i][0]) === k) { h.deleteRow(i + 1); break; }
+    setConfig_('Ciclo aberto', dataDaChave_(k));
   });
 }
 
@@ -857,7 +1102,7 @@ function testar() {
 // O app envia um POST com o texto JSON: { "chave": "...", "fn": "nomeDaFuncao", "args": [ ... ] }
 // A resposta é sempre JSON: { "ok": true, "dados": ... } ou { "ok": false, "erro": "..." }
 
-const API_VERSAO = 13;
+const API_VERSAO = 15;
 
 // Só estas funções podem ser chamadas pelo app. Qualquer outro nome é recusado.
 const API_PERMITIDAS = ['getDados', 'salvarConfig', 'pagarConta', 'desfazerConta', 'ajustarConta',
@@ -865,11 +1110,13 @@ const API_PERMITIDAS = ['getDados', 'salvarConfig', 'pagarConta', 'desfazerConta
   'salvarConta', 'excluirConta', 'salvarVencimento', 'salvarCartao', 'editarLancamento',
   'salvarObjetivo', 'excluirObjetivo', 'depositarObjetivo', 'fecharCiclo', 'statusBackup', 'backupAgora',
   'buscarLancamentos', 'gerarPdf', 'configurarAgenda', 'atualizarAgendaAgora',
-  'conferirLote', 'lancarLote', 'exportarCsv', 'salvarOrcamentos'];
+  'conferirLote', 'lancarLote', 'exportarCsv', 'salvarOrcamentos',
+  'salvarCartaoDados', 'excluirCartao', 'salvarLimite', 'excluirLimite', 'lancarExtrato', 'movimentosCiclo',
+  'definirDataSalario', 'reabrirCiclo'];
 
 // Funções que só leem: não precisam de controle de duplicidade.
 const API_SO_LEITURA = ['getDados', 'statusBackup', 'backupAgora', 'buscarLancamentos', 'gerarPdf', 'configurarAgenda', 'atualizarAgendaAgora',
-  'conferirLote', 'exportarCsv'];
+  'conferirLote', 'exportarCsv', 'movimentosCiclo'];
 
 // Sobre tentativas de adivinhar a chave: as chaves têm 64 letras e números (mais de 120 bits), o que torna o chute
 // inviável. Por isso não há mais bloqueio por erros: ele só servia para alguém de fora te deixar sem acesso.
@@ -957,7 +1204,8 @@ function registrar_(quem, fn, args) {
     sh.getRange('A2:A3000').setNumberFormat('dd/MM/yyyy HH:mm');
   }
   let det = '';
-  if (fn === 'lancarLote') det = (Array.isArray(args[2]) ? args[2].length : 0) + ' compras no cartão ' + args[0];
+  if (fn === 'lancarExtrato') det = (Array.isArray(args[0]) ? args[0].length : 0) + ' movimentos do extrato' + (Array.isArray(args[2]) && args[2].length ? ', ' + args[2].length + ' corrigidos ou excluídos' : '');
+  else if (fn === 'lancarLote') det = (Array.isArray(args[2]) ? args[2].length : 0) + ' compras no cartão ' + args[0];
   else { try { det = JSON.stringify(args).slice(0, 300); } catch (e) { det = ''; } }
   sh.appendRow([new Date(), quem, fn, det]);
   if (sh.getLastRow() > 1500) sh.deleteRows(2, 500);

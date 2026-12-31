@@ -1,15 +1,15 @@
-/* Contas Wesley - service worker (v9)
+/* Contas Wesley - service worker (v10)
  * - Guarda a "casca" do app no aparelho para abrir rápido e sem internet.
  * - Os dados ficam numa cópia criptografada feita pelo próprio app (não aqui).
  * - Recebe o que você compartilha de outros apps (comprovante, print, texto) e entrega para o app.
  * Ao mudar qualquer arquivo do app, aumente o número da VERSAO para o celular baixar a nova versão.
  */
-const VERSAO = 'wrkz-v9';
+const VERSAO = 'wrkz-v10';
 const COMPARTILHADO = 'wrkz-compartilhado';
 const ARQUIVOS = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './icon-maskable.png'];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(VERSAO).then((c) => c.addAll(ARQUIVOS)
+  e.waitUntil(caches.open(VERSAO).then((c) => c.addAll(ARQUIVOS.map((u) => new Request(u, { cache: 'reload' })))
     .then(() => c.addAll(['./pdf.min.js', './pdf.worker.min.js']).catch(() => {}))).then(() => self.skipWaiting()));
 });
 
@@ -37,7 +37,7 @@ self.addEventListener('fetch', (e) => {
   // A página: tenta a internet primeiro (pega atualizações); sem internet, usa a cópia guardada.
   if (req.mode === 'navigate') {
     e.respondWith(
-      fetch(req)
+      fetch(url.href, { cache: 'no-cache', credentials: 'same-origin' })
         .then((r) => { const copia = r.clone(); caches.open(VERSAO).then((c) => c.put('./index.html', copia)); return r; })
         .catch(() => caches.match('./index.html'))
     );
