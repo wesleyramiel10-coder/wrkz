@@ -1,5 +1,5 @@
 /**
- * Contas Wesley v16 - API do aplicativo + backup + Agenda + PDF + importação de fatura + orçamento + cache.
+ * Contas Wesley v17 - API do aplicativo + backup + Agenda + PDF + importação de fatura + orçamento + cache.
  * Lê e grava na planilha. Todas as contas são feitas aqui; a planilha guarda só os dados.
  * Na primeira execução, cria sozinho a aba Objetivos e atualiza a lista de tipos da aba Lançamentos.
  *
@@ -36,6 +36,9 @@
  *
  * Novidade da v15:
  * - A conferência com o extrato pode corrigir e excluir lançamentos junto com os novos, tudo de uma vez.
+ *
+ * Novidade da v17:
+ * - Classificar vários gastos de uma vez, por loja. O gráfico por categoria desconta estornos e cashback.
  *
  * Novidade da v16:
  * - Estorno e cashback entram na fatura do cartão com valor negativo e abatem do total.
@@ -383,7 +386,11 @@ function categorias_(k, ctx, c) {
     if (!valor) return;
     if (lancado <= 0) { add('Cartão', valor); return; }
     const base = Math.min(valor, lancado);
-    compras.forEach(l => add(l.categoria || 'Outros', l.valor / lancado * base));
+    // Estorno abate da própria categoria; a soma das categorias é sempre igual ao valor da fatura.
+    const porCat = {};
+    compras.forEach(l => { const n = l.categoria || 'Outros'; porCat[n] = (porCat[n] || 0) + l.valor; });
+    const nomes = Object.keys(porCat).filter(n => porCat[n] > 0), positivo = soma_(nomes, n => porCat[n]);
+    nomes.forEach(n => add(n, porCat[n] / positivo * base));
     if (valor > lancado) add('Cartão', valor - lancado);
   });
   return total;
@@ -1105,7 +1112,7 @@ function testar() {
 // O app envia um POST com o texto JSON: { "chave": "...", "fn": "nomeDaFuncao", "args": [ ... ] }
 // A resposta é sempre JSON: { "ok": true, "dados": ... } ou { "ok": false, "erro": "..." }
 
-const API_VERSAO = 16;
+const API_VERSAO = 17;
 
 // Só estas funções podem ser chamadas pelo app. Qualquer outro nome é recusado.
 const API_PERMITIDAS = ['getDados', 'salvarConfig', 'pagarConta', 'desfazerConta', 'ajustarConta',
@@ -1115,7 +1122,7 @@ const API_PERMITIDAS = ['getDados', 'salvarConfig', 'pagarConta', 'desfazerConta
   'buscarLancamentos', 'gerarPdf', 'configurarAgenda', 'atualizarAgendaAgora',
   'conferirLote', 'lancarLote', 'exportarCsv', 'salvarOrcamentos',
   'salvarCartaoDados', 'excluirCartao', 'salvarLimite', 'excluirLimite', 'lancarExtrato', 'movimentosCiclo',
-  'definirDataSalario', 'reabrirCiclo'];
+  'definirDataSalario', 'reabrirCiclo', 'classificar'];
 
 // Funções que só leem: não precisam de controle de duplicidade.
 const API_SO_LEITURA = ['getDados', 'statusBackup', 'backupAgora', 'buscarLancamentos', 'gerarPdf', 'configurarAgenda', 'atualizarAgendaAgora',
@@ -1208,6 +1215,7 @@ function registrar_(quem, fn, args) {
   }
   let det = '';
   if (fn === 'lancarExtrato') det = (Array.isArray(args[0]) ? args[0].length : 0) + ' movimentos do extrato' + (Array.isArray(args[2]) && args[2].length ? ', ' + args[2].length + ' corrigidos ou excluídos' : '');
+  else if (fn === 'classificar') det = (Array.isArray(args[0]) ? args[0].length : 0) + ' lançamentos classificados';
   else if (fn === 'lancarLote') det = (Array.isArray(args[2]) ? args[2].length : 0) + ' compras no cartão ' + args[0];
   else { try { det = JSON.stringify(args).slice(0, 300); } catch (e) { det = ''; } }
   sh.appendRow([new Date(), quem, fn, det]);
@@ -1493,6 +1501,26 @@ function conferirLote(cartaoId, ciclo, lista) {
     });
     if (achou) usados[achou.linha] = true;     // cada lançamento antigo só “cobre” uma compra da fatura
     return { dup: !!achou, motivo: achou ? 'Parece o mesmo que “' + achou.desc + '” já lançado' : '' };
+  });
+}
+
+// Troca a categoria de vários gastos de uma vez. Confere nome e valor de cada linha antes de mexer na planilha.
+function classificar(itens) {
+  return comLock_(() => {
+    itens = Array.isArray(itens) ? itens : [];
+    if (!itens.length) throw new Error('Nada para classificar.');
+    if (itens.length > 600) throw new Error('No máximo 600 lançamentos por vez.');
+    const aberto = cicloAberto_(), porLinha = {}, porCat = {};
+    lerLancamentos_().forEach(l => { porLinha[l.linha] = l; });
+    itens.forEach(it => {
+      const l = porLinha[Number(it.linha)];
+      if (LISTA_CATEGORIAS.indexOf(it.cat) < 0) throw new Error('Categoria inválida: ' + it.cat);
+      if (!l || ['Gasto', 'Cartão', 'Planejado'].indexOf(l.tipo) < 0 || difCiclos_(aberto, l.ciclo) < 0 || l.desc !== String(it.desc) || Math.abs(l.valor - num_(it.valor)) > 0.005)
+        throw new Error('A planilha mudou. Atualize o app e tente de novo.');
+      (porCat[it.cat] = porCat[it.cat] || []).push('F' + l.linha);
+    });
+    const sh = aba_(ABA.lanc);
+    Object.keys(porCat).forEach(cat => sh.getRangeList(porCat[cat]).setValue(cat));
   });
 }
 
