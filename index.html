@@ -1438,7 +1438,7 @@ if (window.matchMedia) window.matchMedia('(prefers-color-scheme: dark)').addEven
 })();
 
 // ----- configurações do app (separadas dos Ajustes do orçamento) -----
-var APP_VERSAO = 'v11';
+var APP_VERSAO = 'v12';
 function folhaConfig() {
   var c = lerCofre(), conectado = !!CX;
   var h = '<h2 class="ftit">Configurações</h2>' +
@@ -2409,7 +2409,7 @@ function parseFatura(texto) {
   var t1 = junto.match(/Saldo Desta Fatura\s+(?:R\$\s*)?([\d.]+,\d{2})/i) || junto.match(/Valor desta fatura\s+(?:R\$\s*)?([\d.]+,\d{2})/i) ||
            junto.match(/Total (?:da|desta) fatura\s*(?:R\$)?\s*([\d.]+,\d{2})/i);
   if (t1) r.totalFatura = numFatura(t1[1]);
-  var t2 = junto.match(/VALOR TOTAL\s+([\d.]+,\d{2})/i) || junto.match(/Total Despesas\/D[ée]bitos no Brasil\s+([\d.]+,\d{2})/i);
+  var t2 = junto.match(/Total Despesas\/D[ée]bitos no Brasil\s+(?:R\$\s*)?([\d.]+,\d{2})/i) || junto.match(/VALOR TOTAL\s+([\d.]+,\d{2})/i);
   if (t2) r.totalDespesas = numFatura(t2[1]);
 
   linhas.forEach(function (l) {
@@ -2437,7 +2437,7 @@ function parseFatura(texto) {
       var dentro = cand.filter(function (c) { return c >= isoSoma(r.periodo.ini, -35) && c <= isoSoma(r.periodo.fim, 5); });
       if (dentro.length) iso = dentro[0];
     }
-    if (/pagamento|pgto|pagto|saldo (anterior|restante)|total|anuidade|encargos|juros|iof|multa|cr[ée]dito rotativo/i.test(desc) || valor < 0) {
+    if (/\b(pagamento|pgto|pagto|saldo (anterior|restante)|total|anuidade|encargos|juros|iof|multa|cr[ée]dito rotativo)\b/i.test(desc) || valor < 0) {
       if (valor < 0 || /pagamento|pgto|pagto/i.test(desc)) r.pagamentos.push({ data: iso, desc: nomeEstab(desc), valor: Math.abs(valor) });
       else r.ignorados++;
       return;
@@ -2445,7 +2445,13 @@ function parseFatura(texto) {
     var parcela = pn && pt && Number(pt) >= 2 && Number(pn) <= Number(pt) ? Number(pn) + '/' + Number(pt) : '';
     r.itens.push({ data: iso, desc: nomeEstab(desc), valor: Math.round(valor * 100) / 100, parcela: parcela });
   });
-  r.soma = Math.round(r.itens.reduce(function (s, i) { return s + i.valor; }, 0) * 100) / 100;
+  // Compra devolvida inteira: a compra e o estorno se anulam, então nenhum dos dois é lançado.
+  r.estornos = [];
+  r.pagamentos = r.pagamentos.filter(function (p) {
+    for (var i = 0; i < r.itens.length; i++) if (r.itens[i].desc === p.desc && Math.abs(r.itens[i].valor - p.valor) < 0.005 && r.itens[i].data <= p.data) { r.estornos.push(r.itens.splice(i, 1)[0]); return false; }
+    return true;
+  });
+  r.soma = Math.round(r.itens.concat(r.estornos).reduce(function (s, i) { return s + i.valor; }, 0) * 100) / 100;
   return r;
 }
 
@@ -2781,12 +2787,13 @@ function impRevisao() {
   var r = IMP.r, k = D.cartoes.filter(function (x) { return x.id === IMP.cartao; })[0], nDup = IMP.flags.filter(function (f) { return f.dup; }).length;
   var conf = '';
   if (r.totalDespesas) conf = Math.abs(r.soma - r.totalDespesas) < 0.02
-    ? '<div class="aviso">Conferiu: a soma das ' + r.itens.length + ' compras é igual ao total de despesas da fatura (' + brl(r.totalDespesas) + ').</div>'
+    ? '<div class="aviso">Conferiu: a soma das ' + (r.itens.length + r.estornos.length) + ' compras é igual ao total de despesas da fatura (' + brl(r.totalDespesas) + ').</div>'
     : '<div class="aviso warn">A fatura informa ' + brl(r.totalDespesas) + ' em despesas e eu li ' + brl(r.soma) + '. Confira se alguma linha faltou ou veio errada.</div>';
   var c0 = D.ciclo.chave, ciclos = [[c0, cap(nomeC(c0)) + ' (vence neste ciclo)'], [somaC(c0, 1), nomeC(somaC(c0, 1)) + ' (próximo)'], [somaC(c0, 2), nomeC(somaC(c0, 2))]];
   var h = '<h2 class="ftit">Conferir a fatura ' + esc(k ? k.nome : '') + '</h2>' + conf +
     (nDup ? '<div class="aviso warn">' + nDup + (nDup === 1 ? ' compra parece já lançada' : ' compras parecem já lançadas') + ' e vieram desmarcadas.</div>' : '') +
-    (r.pagamentos.length ? '<p class="dica">Ignorei ' + r.pagamentos.length + (r.pagamentos.length === 1 ? ' pagamento' : ' pagamentos') + ' de fatura (' + brl(r.pagamentos.reduce(function (s, p) { return s + p.valor; }, 0)) + ').</p>' : '') +
+    (r.pagamentos.length ? '<p class="dica">Ignorei ' + r.pagamentos.length + (r.pagamentos.length === 1 ? ' linha' : ' linhas') + ' de pagamento ou crédito: ' + r.pagamentos.map(function (p) { return esc(p.desc) + ' ' + brl(p.valor); }).join('; ') + '. O total da fatura já desconta isso.</p>' : '') +
+    (r.estornos.length ? '<p class="dica">Deixei de fora, porque a compra foi devolvida: ' + r.estornos.map(function (p) { return esc(p.desc) + ' ' + brl(p.valor); }).join('; ') + '.</p>' : '') +
     '<label class="campo"><span>Esta fatura é paga em</span><select id="imp-ciclo">' + opts(ciclos, IMP.ciclo) + '</select></label>' +
     (r.totalFatura ? '<label class="check"><input type="checkbox" id="imp-inf" checked> Definir o valor da fatura como ' + brl(r.totalFatura) + ' (o total que o banco cobra, já descontando pagamentos)</label>' : '<label class="campo"><span>Valor atual da fatura no app do banco (opcional)</span><input id="imp-alvo" class="num" inputmode="decimal" placeholder="0,00"></label>') +
     '<div class="botoes" style="margin:8px 0"><button class="btn sm" data-act="imp-todas">Marcar todas</button><button class="btn sm" data-act="imp-nenhuma">Desmarcar todas</button></div>' +
