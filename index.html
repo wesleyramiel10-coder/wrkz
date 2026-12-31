@@ -211,6 +211,8 @@
   .ext-t { display:flex; justify-content:space-between; gap:10px; font-size:14.5px; } .ext-t > span { min-width:0; overflow-wrap:anywhere; color:var(--muted); } .ext-t > span b { color:var(--ink); } .ext-t > b { white-space:nowrap; }
   .ext-seg { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; } .ext-seg button { flex:1 1 auto; min-height:40px; padding:6px 10px; border:1px solid var(--line); border-radius:10px; background:var(--surface); color:var(--muted); font:inherit; font-size:13.5px; font-weight:600; }
   .ext-seg .on { background:var(--soft); color:var(--ink); border-color:var(--muted); } .ext-seg .on.bom { background:var(--brand-soft); color:var(--brand); border-color:var(--brand); } .ext-seg .on.ruim { background:var(--neg-soft); color:var(--neg); border-color:var(--neg); }
+  .ext-op { max-height:300px; overflow-y:auto; border:1px solid var(--line); border-radius:12px; margin-top:6px; } .ext-op label { display:flex; align-items:center; gap:10px; min-height:44px; padding:6px 12px; font-size:14px; border-top:1px solid var(--line); } .ext-op label:first-child { border-top:0; }
+  .ext-op input { width:20px; height:20px; flex:none; accent-color:var(--brand); } .ext-op span { flex:1; min-width:0; overflow-wrap:anywhere; } .ext-op b { white-space:nowrap; }
   .ext-c { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; } .ext-c input, .ext-c select { flex:1 1 130px; min-width:0; max-width:100%; min-height:38px; padding:6px 8px; font-size:14px; border:1px solid var(--line); border-radius:10px; background:var(--surface); color:var(--ink); } .ext-c input { flex-basis:100%; } .ext-c [hidden] { display:none; }
   .ext-res .warn { background:var(--warn-soft); } .ext-res .warn b { color:var(--warn); }
   .imp-sub [hidden] { display:none; }
@@ -1436,7 +1438,7 @@ if (window.matchMedia) window.matchMedia('(prefers-color-scheme: dark)').addEven
 })();
 
 // ----- configurações do app (separadas dos Ajustes do orçamento) -----
-var APP_VERSAO = 'v10';
+var APP_VERSAO = 'v11';
 function folhaConfig() {
   var c = lerCofre(), conectado = !!CX;
   var h = '<h2 class="ftit">Configurações</h2>' +
@@ -3371,7 +3373,7 @@ function conciliar(r) {
   var cand = app.filter(function (m) { return ajuste.indexOf(m) < 0; }), bate = [], ub = [], ua = [];
   var dist = function (b, m) { return m.iso ? Math.min(Math.abs(difDias(m.iso, b.data)), b.dataCompra ? Math.abs(difDias(m.iso, b.dataCompra)) : 99) : 5; };
   var livresB = function () { return banco.filter(function (b) { return ub.indexOf(b) < 0; }); }, livresA = function () { return cand.filter(function (m) { return ua.indexOf(m) < 0; }); };
-  var casar = function (bs, ms, obs) { ub = ub.concat(bs); ua = ua.concat(ms); bate.push({ data: bs[0].data, desc: ms.map(function (m) { return m.desc; }).join(' + '), banco: bs.map(function (b) { return nomeExtrato(b.bruto); }).join(' + '), valor: ms.length > 1 ? bs[0].valor : ms[0].valor, obs: obs || '' }); };
+  var casar = function (bs, ms, obs) { ub = ub.concat(bs); ua = ua.concat(ms); bate.push({ data: bs[0].data, desc: ms.map(function (m) { return m.desc; }).join(' + '), banco: bs.map(function (b) { return nomeExtrato(b.bruto); }).join(' + '), valor: ms.length > 1 ? bs[0].valor : ms[0].valor, obs: obs || '', bs: bs, ms: ms }); };
   banco.forEach(function (b) {                                 // o que já foi ligado por você em outra conferência
     var v = mem[codBanco(b)]; if (!v || !v.length) return;
     var ms = v.map(function (c) { return livresA().filter(function (m) { return codApp(m) === c; })[0]; });
@@ -3402,8 +3404,8 @@ function conciliar(r) {
   });
   sug = sug.filter(function (x) { return ub.indexOf(x[0]) < 0 && x[1].every(function (m) { return ua.indexOf(m) < 0; }); });
   var salarioOk = ua.some(function (m) { return m.tipo === 'Salário'; }), usado = {}, so = livresA();
-  var falta = livresB().map(function (b) {
-    var x = { data: b.dataCompra && b.dataCompra >= ini ? b.dataCompra : b.data, valor: b.valor, entrada: !!b.entrada, bruto: b.bruto, dataBanco: b.data, nome: nomeExtrato(b.bruto), duvida: b.duvida }, s = semAcento(b.bruto), op = [];
+  var virarFalta = function (b) {
+    var x = { data: b.dataCompra && b.dataCompra >= ini ? b.dataCompra : b.data, valor: b.valor, entrada: !!b.entrada, bruto: b.bruto, dataBanco: b.data, nome: nomeExtrato(b.bruto), banco: nomeExtrato(b.bruto), duvida: b.duvida, sel: [], resto: '' }, s = semAcento(b.bruto), op = [];
     if (!b.entrada) {
       D.fixas.filter(function (f) { return !f.ok; }).forEach(function (f) { var n = parecidos(b.bruto, f.nome), d = Math.abs(f.previsto - b.valor); if (n >= .5 || (d < 0.005 && b.valor > 0)) op.push([n * 2 + (d < 0.005 ? 1 : 0), 'conta:' + f.id]); });
       D.faturas.filter(function (f) { return !f.ok; }).forEach(function (f) { var d = Math.abs(f.previsto - b.valor), n = /fatura|cartao cred/.test(s); if (n || d < 0.005) op.push([(n ? 2 : 0) + (d < 0.005 ? 1.5 : 0) + parecidos(b.bruto, f.nome), 'fatura:' + f.id]); });
@@ -3415,21 +3417,23 @@ function conciliar(r) {
     x.cat = sugerirCategoria(x.nome) || 'Outros';
     // Lançamentos do app que podem ser este mesmo pagamento: a pessoa escolhe em "Já está no app".
     var g = sug.filter(function (y) { return y[0] === b; })[0];
-    x.ja = (g ? [g[1]] : []).concat(so.filter(function (m) { return !!m.entrada === x.entrada && !(m.iso && m.iso < periodo); }).sort(function (p, q) { return Math.abs(p.valor - b.valor) - Math.abs(q.valor - b.valor) || dist(b, p) - dist(b, q); }).slice(0, 8).map(function (m) { return [m]; }));
-    x.dec = 'add'; x.jai = 0;
-    if (g) { x.dec = '?'; x.nota = 'O valor é a soma exata de ' + g[1].map(function (m) { return m.desc; }).join(', ') + '. Foi isso? Toque em "Já está no app". Se não, em "Adicionar".'; }
+    x.dec = 'add';
+    if (g) { x.dec = '?'; x.sel = g[1].slice(); x.nota = 'O valor é a soma exata de ' + g[1].map(function (m) { return m.desc; }).join(', ') + '. Foi isso? Toque em "Já está no app". Se não, em "Adicionar".'; }
     if (RE_INTERNO.test(s)) { x.dec = 'ign'; x.nota = 'Parece movimento interno (aplicação ou resgate)'; }
     else if (b.entrada && /salario|proventos|liquido de venc/.test(s) && !salarioOk) { x.dec = '?'; x.nota = 'Salário com valor diferente do cadastrado (' + brl(D.salario) + '). Corrija em Ajustes.'; }
-    if (mem[codBanco(b)] === 0) { x.dec = 'ign'; x.nota = ''; }
+    var lem = mem[codBanco(b)];
+    if (lem === 0) { x.dec = 'ign'; x.nota = ''; }
+    else if (lem && lem.length) { var ls = []; lem.forEach(function (c) { var m = so.filter(function (q) { return ls.indexOf(q) < 0 && codApp(q) === c; })[0]; if (m) ls.push(m); }); if (ls.length) { x.dec = 'ja'; x.sel = ls; x.nota = ''; } }
     return x;
-  });
+  };
+  var falta = livresB().map(virarFalta);
   var certo = r.saldo !== null && Math.abs(r.saldo - D.saldoAgora) < 0.01 && !falta.some(function (x) { return x.dec === 'add'; });
   var vistos = {}, dup = [];
-  app.forEach(function (m) { var k = [m.iso, semAcento(m.desc), cent(m.valor), !!m.entrada].join('|'); if (vistos[k] && ua.indexOf(m) < 0) dup.push(m); vistos[k] = 1; });
+  app.forEach(function (m) { var k = [m.iso, semAcento(m.desc), cent(m.valor), !!m.entrada].join('|'); if (vistos[k]) dup.push([m, vistos[k]]); vistos[k] = m; });
   // Saldo dos dois lados no começo do extrato: é o que explica a diferença que sobra no fim.
   var pri = banco[0], antes = so.filter(function (m) { return m.iso && m.iso < periodo; }), net = function (l) { return l.reduce(function (t, m) { return t + (m.entrada ? m.valor : -m.valor); }, 0); };
   so.concat(ajuste).forEach(function (m) { m.dec = ajuste.indexOf(m) >= 0 && !certo && r.saldo !== null && /ajuste de saldo/.test(semAcento(m.desc)) ? 'exc' : 'fica'; });
-  return { fora: fora, bate: bate, falta: falta, so: so.filter(function (m) { return antes.indexOf(m) < 0; }), antes: antes, ajuste: ajuste, fim: false, saldo: r.saldo, tipo: r.tipo, total: banco.length, dup: dup, confere: r.confere, periodo: periodo,
+  return { fora: fora, bate: bate, falta: falta, so: so.filter(function (m) { return antes.indexOf(m) < 0; }), antes: antes, ajuste: ajuste, fim: false, virarFalta: virarFalta, saldo: r.saldo, tipo: r.tipo, total: banco.length, dup: dup, confere: r.confere, periodo: periodo,
     iniBanco: pri && pri.saldo !== undefined ? pri.saldo - (pri.entrada ? pri.valor : -pri.valor) : null, iniApp: D.saldoInicial };
 }
 var EXT = null;
@@ -3475,14 +3479,52 @@ function extAcoes(x) {
   return o;
 }
 function extNet(l) { return l.reduce(function (t, m) { return t + (m.entrada ? m.valor : -m.valor); }, 0); }
-function extJa(x) { return x.dec === 'ja' ? x.ja[x.jai] || null : null; }
+function extJa(x) { return x.dec === 'ja' && x.sel.length ? x.sel : null; }
+// Quanto do pagamento do banco não foi explicado pelos lançamentos marcados (negativo: eles passam do valor).
+function extResto(x) { return Math.round((x.valor - x.sel.reduce(function (t, m) { return t + m.valor; }, 0)) * 100) / 100; }
+// O que fazer com a sobra: 'novo' (gasto à parte), 'i0', 'i1'… (acerta o valor daquele lançamento) ou 'ig' (deixa como diferença).
+function extDestino(x) {
+  var d = extResto(x), v = function (k) { return /^i\d+$/.test(k) && x.sel[Number(k.slice(1))] && x.sel[Number(k.slice(1))].valor + d >= 0; };
+  if (Math.abs(d) < 0.005) return '';
+  if (x.resto === 'ig' || (x.resto === 'novo' && d > 0) || v(x.resto)) return x.resto;
+  if (d >= 1 && x.sel.length > 1) return 'novo';
+  var maior = 0; x.sel.forEach(function (m, i) { if (m.valor > x.sel[maior].valor) maior = i; });
+  return v('i' + maior) ? 'i' + maior : 'ig';
+}
+function extLigados(menos) { var l = []; EXT.falta.forEach(function (y) { if (y !== menos) l = l.concat(extJa(y) || []); }); return l; }
+// Lista para marcar tudo o que este pagamento cobriu.
+function extLista(x, i) {
+  var fora = extLigados(x), c = EXT.so.concat(EXT.antes).filter(function (m) { return m.linha && !!m.entrada === x.entrada && fora.indexOf(m) < 0; }), t = x.valor - extResto(x), d = extResto(x), de = extDestino(x);
+  x.cand = c;
+  var h = '<p class="dica">Marque tudo o que este ' + (x.entrada ? 'recebimento' : 'pagamento') + ' cobriu:</p><div class="ext-op" id="ex-op-' + i + '">' + c.map(function (m, n) {
+    return '<label><input type="checkbox" data-ext="tela" data-sel="' + i + ':' + n + '"' + (x.sel.indexOf(m) >= 0 ? ' checked' : '') + '><span>' + (m.iso ? ddmm(m.iso) + ' ' : '') + esc(m.desc) + '</span><b class="num">' + brl(m.valor) + '</b></label>'; }).join('') + '</div>';
+  if (!x.sel.length) return h + '<p class="v-warn">Nada marcado ainda.</p>';
+  h += '<div class="evento" style="margin-top:8px"><span>Marcado ' + brl(t) + ' de ' + brl(x.valor) + '</span><b class="num ' + (de ? 'v-warn' : 'v-pos') + '">' + (!de ? 'Fechou' : d > 0 ? 'Sobram ' + brl(d) : 'Passou ' + brl(-d)) + '</b></div>';
+  if (de) {
+    var o = d > 0 ? [['novo', 'Lançar ' + brl(d) + (x.entrada ? ' como entrada nova' : ' como gasto novo')]] : [];
+    x.sel.forEach(function (m, n) { if (m.valor + d >= 0) o.push(['i' + n, 'Corrigir ' + m.desc + ' para ' + brl(m.valor + d)]); });
+    o.push(['ig', 'Deixar como diferença']);
+    h += '<div class="ext-c"><select id="ex-r-' + i + '" data-ext="tela" aria-label="O que fazer com a diferença">' + opts(o, de) + '</select>' + (de === 'novo' ? '<input id="ex-n-' + i + '" value="' + esc(x.nome) + '" aria-label="Descrição do valor que sobrou">' + (x.entrada ? '' : '<select id="ex-k-' + i + '" aria-label="Categoria">' + opts(D.listaCategorias, x.cat) + '</select>') : '') + '</div>';
+  }
+  return h;
+}
+function extSeparar(i) {
+  extForm();
+  var p = EXT.bate[i]; if (!p) return;
+  EXT.bate.splice(i, 1);
+  p.ms.forEach(function (m) { m.dec = 'fica'; (m.iso && m.iso < EXT.periodo ? EXT.antes : EXT.so).push(m); });
+  p.bs.slice().reverse().forEach(function (b) { var x = EXT.virarFalta(b); x.dec = '?'; x.sel = []; x.nota = 'Separado por você. Escolha o que fazer.'; EXT.falta.unshift(x); });
+  extTela(); document.getElementById('folha').scrollTop = 0; toast('Separado. Está no começo da lista.');
+}
 // Botões de escolha de uma linha.
 function extSeg(lista, i, dec, ops) {
   return '<div class="ext-seg" role="group">' + ops.map(function (o) { return '<button class="' + (dec === o[0] ? 'on ' + (o[2] || '') : '') + '" data-act="ext-dec" data-l="' + lista + '" data-i="' + i + '" data-d="' + o[0] + '" aria-pressed="' + (dec === o[0]) + '">' + o[1] + '</button>'; }).join('') + '</div>';
 }
+// Dos lançados duas vezes, aponta o que sobrou: se um já foi ligado ao banco, é o outro.
+function extRepetidos() { var l = extLigados(null), b = []; EXT.bate.forEach(function (p) { b = b.concat(p.ms); }); l = l.concat(b); return EXT.dup.map(function (d) { return l.indexOf(d[0]) >= 0 ? d[1] : d[0]; }).filter(function (m) { return l.indexOf(m) < 0; }); }
 // Linha de um lançamento que existe no app e não no banco.
 function extLinhaApp(lista, m, i, ligado) {
-  var fixo = m.tipo === 'Conta fixa' || m.tipo === 'Fatura', rep = EXT.dup.indexOf(m) >= 0;
+  var fixo = m.tipo === 'Conta fixa' || m.tipo === 'Fatura', rep = extRepetidos().indexOf(m) >= 0;
   var ops = lista === 'ajuste' ? [['exc', 'Tirar', 'ruim'], ['fica', 'Manter']] : fixo ? [['fica', 'Manter'], ['zero', 'Paguei por outro meio'], ['exc', 'Não paguei', 'ruim']] : [['fica', 'Manter'], ['exc', 'Excluir', 'ruim']];
   return '<div class="ext-l' + (m.dec === 'exc' ? ' some' : '') + '"><div class="ext-t"><span>' + (m.iso ? ddmm(m.iso) + ' ' : '') + '<b>' + esc(m.desc) + '</b></span><b class="num' + (m.entrada ? ' v-pos' : '') + '">' + (m.entrada ? '+ ' : '− ') + brl(m.valor) + '</b></div>' +
     (ligado ? '<p class="dica">Ligado a um pagamento do banco, ali em cima.</p>' : (rep ? '<p class="v-warn">Está lançado duas vezes, com a mesma data e o mesmo valor. Se for repetido, exclua este.</p>' : '') + (m.linha ? extSeg(lista, i, m.dec, ops) : '<p class="dica">Para mudar o salário, use Ajustes.</p>')) + '</div>';
@@ -3495,31 +3537,32 @@ function extTela() {
   if (e.fora) h += '<p class="dica">' + (e.fora === 1 ? '1 movimento é de fora de ' + D.ciclo.mes + ' e ficou' : e.fora + ' movimentos são de fora de ' + D.ciclo.mes + ' e ficaram') + ' de lado.</p>';
   if (e.falta.some(function (x) { return x.duvida; })) h += '<div class="aviso warn">Este arquivo não diz o que é entrada e o que é saída. Confira o sinal de cada linha.</div>';
   if (e.falta.length) {
-    h += '<h3 class="sec">1. Está no banco e não no app</h3><p class="dica">Adicione, ou diga que já está lançado com outro nome.</p>' + e.falta.map(function (x, i) {
-      var g = extJa(x), dif = g && g.length === 1 && Math.abs(g[0].valor - x.valor) >= 0.005;
-      return '<div class="ext-l' + (x.dec === 'ign' ? ' some' : x.dec === '?' ? ' pend' : '') + '"><div class="ext-t"><span>' + ddmm(x.data) + ' <b>' + esc(x.nome) + '</b></span><b class="num' + (x.entrada ? ' v-pos' : '') + '">' + (x.entrada ? '+ ' : '− ') + brl(x.valor) + '</b></div>' +
+    h += '<h3 class="sec">1. Está no banco e não no app</h3><p class="dica">Adicione, ou toque em "Já está no app" e marque o que esse pagamento cobriu. Pode ser mais de um.</p>' + e.falta.map(function (x, i) {
+      return '<div class="ext-l' + (x.dec === 'ign' ? ' some' : x.dec === '?' ? ' pend' : '') + '"><div class="ext-t"><span>' + ddmm(x.data) + ' <b>' + esc(x.banco) + '</b></span><b class="num' + (x.entrada ? ' v-pos' : '') + '">' + (x.entrada ? '+ ' : '− ') + brl(x.valor) + '</b></div>' +
         (x.nota ? '<p class="v-warn">' + esc(x.nota) + '</p>' : '') +
-        extSeg('falta', i, x.dec, [['add', 'Adicionar', 'bom']].concat(x.ja.length ? [['ja', 'Já está no app', 'bom']] : [], [['ign', 'Ignorar']])) +
+        extSeg('falta', i, x.dec, [['add', 'Adicionar', 'bom']].concat([['ja', 'Já está no app', 'bom'], ['ign', 'Ignorar']])) +
         (x.dec === 'add' ? '<div class="ext-c"><input id="ex-n-' + i + '" value="' + esc(x.nome) + '" aria-label="Descrição"><select id="ex-a-' + i + '" data-ext="1" aria-label="O que é">' + opts(extAcoes(x), x.acao) + '</select>' + (x.entrada ? '' : '<select id="ex-k-' + i + '" aria-label="Categoria"' + (x.acao === 'novo' ? '' : ' hidden') + '>' + opts(D.listaCategorias, x.cat) + '</select>') + (x.duvida ? '<button class="btn sm" data-act="ext-sinal" data-i="' + i + '">Trocar sinal</button>' : '') + '</div>' :
-          x.dec === 'ja' ? '<div class="ext-c"><select id="ex-j-' + i + '" data-ext="tela" aria-label="Qual lançamento">' + opts(x.ja.map(function (y, n) { return [String(n), y.map(function (m) { return m.desc; }).join(' + ') + ' (' + brl(y.reduce(function (t, m) { return t + m.valor; }, 0)) + ')']; }), String(x.jai)) + '</select></div>' + (dif ? '<p class="v-warn">No app está ' + brl(g[0].valor) + '. Vou corrigir para ' + brl(x.valor) + '.</p>' : '') : '') + '</div>';
+          x.dec === 'ja' ? extLista(x, i) : '') + '</div>';
     }).join('');
   }
-  var dAntes = e.antes.filter(function (m) { return e.dup.indexOf(m) >= 0; });
+  var reps = extRepetidos(), dAntes = e.antes.filter(function (m) { return reps.indexOf(m) >= 0; });
   if (e.so.length || dAntes.length || e.ajuste.length) h += '<h3 class="sec">2. Está no app e não no banco</h3><p class="dica">Pode ter saído de outra conta ou do cartão, ou estar repetido. O que não saiu desta conta não deve descontar deste saldo.</p>' +
     e.so.map(function (m, i) { return extLinhaApp('so', m, i, lig.indexOf(m) >= 0); }).join('') + dAntes.map(function (m) { return extLinhaApp('antes', m, e.antes.indexOf(m), false); }).join('') + e.ajuste.map(function (m, i) { return extLinhaApp('ajuste', m, i, false); }).join('');
   h += '<div class="cfg-status" id="ext-resumo" style="margin-top:16px"></div><button class="btn prim full" id="ext-ok" data-act="ext-ok">Aplicar</button>';
-  var ant = e.antes.filter(function (m) { return dAntes.indexOf(m) < 0; });
-  if (e.bate.length) h += '<details class="mes-det"><summary>Bateram (' + e.bate.length + ')</summary>' + e.bate.map(function (p) { return '<div class="evento"><span>' + ddmm(p.data) + ' ' + esc(p.desc) + '<br><small>No banco: ' + esc(p.banco) + (p.obs ? ' (' + esc(p.obs) + ')' : '') + '</small></span><b class="num">' + brl(p.valor) + '</b></div>'; }).join('') + '</details>';
+  var ant = e.antes.filter(function (m) { return dAntes.indexOf(m) < 0 && lig.indexOf(m) < 0; });
+  if (e.bate.length) h += '<details class="mes-det"><summary>Bateram (' + e.bate.length + ')</summary>' + e.bate.map(function (p, i) { return '<div class="evento"><span>' + ddmm(p.data) + ' ' + esc(p.desc) + '<br><small>No banco: ' + esc(p.banco) + (p.obs ? ' (' + esc(p.obs) + ')' : '') + '</small></span><span style="text-align:right"><b class="num">' + brl(p.valor) + '</b>' + (p.ms.every(function (m) { return m.linha; }) ? '<br><button class="btn sm" data-act="ext-sep" data-i="' + i + '">Separar</button>' : '') + '</span></div>'; }).join('') + '</details>';
   if (ant.length) h += '<details class="mes-det"><summary>De antes do extrato (' + ant.length + ')</summary><p class="dica" style="margin-top:8px">São de antes de ' + ddmm(e.periodo) + ', quando o extrato começa. Não dá para comparar.</p>' + ant.map(function (m) { return extLinhaApp('antes', m, e.antes.indexOf(m), false); }).join('') + '</details>';
-  var f = document.getElementById('folha'), y = FOLHA === 'ext' && f ? f.scrollTop : 0, ab = f && f.querySelectorAll ? Array.prototype.map.call(f.querySelectorAll('details'), function (d) { return d.open; }) : [];
+  var f = document.getElementById('folha'), y = FOLHA === 'ext' && f ? f.scrollTop : 0, rol = f ? Array.prototype.map.call(f.querySelectorAll('.ext-op'), function (d) { return [d.id, d.scrollTop]; }) : [], ab = f && f.querySelectorAll ? Array.prototype.map.call(f.querySelectorAll('details'), function (d) { return d.open; }) : [];
   abrirFolha('ext', h);
+  rol.forEach(function (q) { var d = document.getElementById(q[0]); if (d) d.scrollTop = q[1]; });
   if (y) { Array.prototype.forEach.call(document.querySelectorAll('#folha details'), function (d, i) { d.open = !!ab[i]; }); document.getElementById('folha').scrollTop = y; }
   extResumo();
 }
 function extForm() {
   EXT.falta.forEach(function (x, i) {
-    var n = document.getElementById('ex-n-' + i), a = document.getElementById('ex-a-' + i), k = document.getElementById('ex-k-' + i), j = document.getElementById('ex-j-' + i);
-    if (n) x.nome = n.value; if (a) x.acao = a.value; if (j) x.jai = Number(j.value); if (k) { x.cat = k.value; k.hidden = x.acao !== 'novo'; }
+    var n = document.getElementById('ex-n-' + i), a = document.getElementById('ex-a-' + i), k = document.getElementById('ex-k-' + i), q = document.getElementById('ex-r-' + i), op = document.getElementById('ex-op-' + i);
+    if (n) x.nome = n.value; if (a) x.acao = a.value; if (q) { var alvo = x.sel[Number(q.value.slice(1))]; x.resto = q.value; } if (k) { x.cat = k.value; if (a) k.hidden = x.acao !== 'novo'; }
+    if (op && x.cand) { x.sel = x.cand.filter(function (m, w) { var c = op.querySelector('[data-sel="' + i + ':' + w + '"]'); return c && c.checked; }); if (alvo) x.resto = x.sel.indexOf(alvo) >= 0 ? 'i' + x.sel.indexOf(alvo) : ''; }
   });
 }
 // Quanto fica o saldo do app com as escolhas feitas, e o que vai mudar na planilha.
@@ -3530,7 +3573,10 @@ function extConta() {
     if (x.dec === 'add') { s += v; add.push(x); c.add++; }
     else if (g) {
       g.forEach(function (m) { if (lig.indexOf(m) >= 0) conf = true; lig.push(m); });
-      if (g.length === 1 && Math.abs(g[0].valor - x.valor) >= 0.005) { s += v - extNet(g); if (g[0].linha) { mud.push({ linha: g[0].linha, de: g[0].valor, para: x.valor }); c.cor++; } }
+      var d = extResto(x), de = extDestino(x), sg = x.entrada ? 1 : -1;
+      if (de === 'novo') { s += sg * d; add.push({ parte: true, entrada: x.entrada, data: x.data, nome: x.nome, valor: d, cat: x.cat, acao: 'novo' }); c.add++; }
+      else if (de === 'ig') ign += sg * d;
+      else if (de) { var al = g[Number(de.slice(1))]; s += sg * d; mud.push({ linha: al.linha, de: al.valor, para: Math.round((al.valor + d) * 100) / 100 }); c.cor++; }
     } else ign += v;
   });
   var fica = [], abater = [];
@@ -3579,7 +3625,7 @@ function extConfirmar() {
   if (SRV_V < 15) { toast('Falta atualizar o Servidor no Apps Script: cole o arquivo novo e implante uma Nova versão.', true); return; }
   k.add.forEach(function (x) { if (x.acao === 'novo' && !x.entrada) aprender(x.nome.trim(), x.cat, true); });
   var mem = extMemoria(), cs;
-  EXT.falta.forEach(function (x) { var g = extJa(x); if (g) mem[codBanco(x)] = g.map(codApp); else if (x.dec === 'ign') mem[codBanco(x)] = 0; else delete mem[codBanco(x)]; });
+  EXT.falta.forEach(function (x) { var g = extJa(x); if (g) mem[codBanco(x)] = g.map(codApp).concat(extDestino(x) === 'novo' ? [codApp({ iso: x.data, desc: x.nome.trim(), entrada: x.entrada })] : []); else if (x.dec === 'ign') mem[codBanco(x)] = 0; else delete mem[codBanco(x)]; });
   cs = Object.keys(mem); while (cs.length > 400) delete mem[cs.shift()];
   try { localStorage.setItem('wrkz_ext', JSON.stringify(mem)); } catch (e) {}
   if (!it.length && !k.mud.length) { fecharFolha(); return; }
@@ -4513,8 +4559,9 @@ document.addEventListener('click', function (ev) {
   if (act === 'ext-colar') abrirFolha('ext', '<h2 class="ftit">Colar o extrato</h2><p class="dica">Cole as linhas com data, descrição e valor.</p><textarea class="colar" id="ext-txt" placeholder="05/12 PIX ENVIADO FULANO -50,00"></textarea><button class="btn prim full" style="margin-top:10px" data-act="ext-txt-ok">Comparar</button>');
   if (act === 'ext-txt-ok') extTexto(val('ext-txt'));
   if (act === 'ext-senha-ok') extLer(EXT.arq, val('ext-senha'));
-  if (act === 'ext-sinal') { extForm(); var xs = EXT.falta[Number(t.getAttribute('data-i'))]; xs.entrada = !xs.entrada; xs.acao = 'novo'; extTela(); }
+  if (act === 'ext-sinal') { extForm(); var xs = EXT.falta[Number(t.getAttribute('data-i'))]; xs.entrada = !xs.entrada; xs.acao = 'novo'; xs.sel = []; extTela(); }
   if (act === 'ext-ok') extConfirmar();
+  if (act === 'ext-sep') extSeparar(Number(t.getAttribute('data-i')));
   if (act === 'ext-dec') extDecidir(t.getAttribute('data-l'), Number(t.getAttribute('data-i')), t.getAttribute('data-d'));
   if (act === 'atualizar-app') atualizarApp();
   if (act === 'procurar-versao') procurarVersao(true);
